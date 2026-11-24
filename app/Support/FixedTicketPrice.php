@@ -13,9 +13,9 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
  * Precio fijo de los boletos: única fuente del cálculo para la vista previa
  * de la venta, la emisión y la edición de boletos.
  *
- * Precio de un pasajero = (precio del boleto + seguro si viaja con menor),
- * por 2 si la venta es de ida y vuelta. El monto completo va en el boleto
- * de ida; la vuelta vale 0.
+ * Precio del pasaje de un pasajero = (precio del boleto + seguro si viaja
+ * con menor), por 2 si la venta es de ida y vuelta. Cada boleto guarda su
+ * parte: el pasaje se reparte entre la ida y la vuelta con split().
  *
  * Los montos salen del período de precio vigente en la fecha de venta: el
  * más reciente cuyo "desde" es ese día o anterior.
@@ -67,10 +67,39 @@ final class FixedTicketPrice
         return self::periodFor(today())['seguro'] ?? 0;
     }
 
-    /** Precio que lleva el boleto de ida de un pasajero. */
-    public static function forPassenger(bool $withChild, bool $isRoundTrip): int
+    /**
+     * Precio del pasaje de un pasajero (la suma de sus tramos). Se calcula
+     * siempre completo, aunque hoy sea la suma de dos tramos iguales: así una
+     * futura tarifa de ida y vuelta se reparte con la misma regla.
+     */
+    public static function forPassage(bool $withChild, bool $isRoundTrip): int
     {
         return self::compute(self::basePrice(), self::childInsurance(), $withChild, $isRoundTrip);
+    }
+
+    /**
+     * Regla única para repartir el precio de un pasaje entre sus boletos:
+     * con dos tramos, la vuelta lleva la mitad en pesos enteros (redondeada
+     * hacia abajo) y la ida el resto, así la suma es siempre el pasaje. Un
+     * pasaje en pesos enteros nunca deja centavos (15.001 → 7.501 y 7.500):
+     * las pantallas de ventas muestran pesos enteros y cada boleto tiene que
+     * sumar exacto lo que se ve. Si el pasaje ya traía centavos, quedan en
+     * la ida. La usan la venta, la edición y el reparto de los pasajes
+     * anteriores.
+     *
+     * @return list<float> Un monto por tramo, en orden ida y vuelta.
+     */
+    public static function split(float|int|string $passagePrice, int $legs): array
+    {
+        $cents = (int) round(((float) $passagePrice) * 100);
+
+        if ($legs < 2) {
+            return [(float) ($cents / 100)];
+        }
+
+        $return = intdiv(intdiv($cents, 2), 100) * 100;
+
+        return [(float) (($cents - $return) / 100), (float) ($return / 100)];
     }
 
     /**
@@ -120,14 +149,14 @@ final class FixedTicketPrice
     }
 
     /**
-     * Cómo se vendió el boleto de ida, para guardarlo en él: con el precio
-     * fijo, el modo "fijo" y el seguro por tramo de hoy (aunque no viaje un
-     * menor, por si se agrega después); a mano, el modo "manual" sin seguro.
-     * La vuelta no lleva estos datos: los lee de su ida.
+     * Cómo se vendió el pasaje, para guardarlo en cada uno de sus boletos:
+     * con el precio fijo, el modo "fijo" y el seguro por tramo de hoy (aunque
+     * no viaje un menor, por si se agrega después); a mano, el modo "manual"
+     * sin seguro. La ida y la vuelta registran siempre lo mismo.
      *
      * @return array{price_mode: string, child_insurance: int|null}
      */
-    public static function outboundPricingAttributes(): array
+    public static function pricingAttributes(): array
     {
         if (! self::isActive()) {
             return ['price_mode' => Ticket::PRICE_MODE_MANUAL, 'child_insurance' => null];

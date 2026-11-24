@@ -127,7 +127,7 @@ class EmissionAtomicityTest extends TestCase
         $this->assertSame($this->outboundTrip->id, $ticket->trip_id);
         $this->assertSame(1, Sale::count());
         $this->assertSame(2, Ticket::count());
-        $this->assertSame($this->returnTrip->id, Ticket::where('price', 0)->first()->trip_id);
+        $this->assertSame($this->returnTrip->id, Ticket::where('is_return_leg', true)->sole()->trip_id);
         $this->assertSame(0, SeatReservation::where('user_session_id', $sessionId)->count());
     }
 

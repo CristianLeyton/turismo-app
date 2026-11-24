@@ -43,8 +43,8 @@ class ConvertFixedPriceToPeriodsMigrationTest extends TestCase
 
         $this->assertTrue(Setting::precioFijoActivo());
         $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
-        $this->assertSame(5800, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
-        $this->assertSame(10000, FixedTicketPrice::forPassenger(withChild: false, isRoundTrip: true));
+        $this->assertSame(5800, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
+        $this->assertSame(10000, FixedTicketPrice::forPassage(withChild: false, isRoundTrip: true));
 
         // Las claves viejas se conservan para poder volver atrás.
         $this->assertDatabaseHas('settings', ['key' => 'sales.precio_fijo_boleto', 'value' => '5000']);

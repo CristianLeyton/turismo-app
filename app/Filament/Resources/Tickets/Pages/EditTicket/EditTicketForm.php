@@ -191,9 +191,8 @@ class EditTicketForm
                             ]),
                     ]),
 
-                // Siempre visible (aunque el tramo comparta precio con la ida):
-                // en ese caso los campos se deshabilitan con su valor real,
-                // no se ocultan, para que el form nunca quede con datos de otro.
+                // Precio y método de pago son del pasaje: en un ida y vuelta se
+                // editan desde cualquiera de los dos boletos y cambian los dos.
                 Section::make('Datos de la venta')
                     ->columnSpanFull()
                     ->schema([
@@ -206,15 +205,10 @@ class EditTicketForm
                                 ->maxValue(999999)
                                 // Con precio fijo nadie lo edita (salvo un pasaje vendido a
                                 // mano): el seguro del menor se ajusta solo al guardar.
-                                ->disabled(fn (mixed $livewire): bool => self::isSharedPriceReturnLeg($livewire) || self::isPriceLockedByFixedPrice($livewire))
-                                ->dehydrated(fn (mixed $livewire): bool => ! self::isSharedPriceReturnLeg($livewire) && ! self::isPriceLockedByFixedPrice($livewire))
-                                ->hint(
-                                    fn (mixed $livewire) => match (true) {
-                                        self::isSharedPriceReturnLeg($livewire) => 'El precio viaja en el boleto de ida',
-                                        self::isPriceLockedByFixedPrice($livewire) => 'Lo calcula el precio fijo',
-                                        default => null,
-                                    }
-                                )
+                                ->disabled(fn (mixed $livewire): bool => self::isPriceLockedByFixedPrice($livewire))
+                                ->dehydrated(fn (mixed $livewire): bool => ! self::isPriceLockedByFixedPrice($livewire))
+                                ->hint(fn (mixed $livewire): ?string => self::isPriceLockedByFixedPrice($livewire) ? 'Lo calcula el precio fijo' : null)
+                                ->helperText(fn (mixed $livewire): ?string => self::passageNotice($livewire))
                                 ->validationMessages([
                                     'numeric' => 'El precio debe ser un número.',
                                     'min' => 'El precio no puede ser negativo.',
@@ -225,8 +219,7 @@ class EditTicketForm
                                 ->native(false)
                                 ->searchable()
                                 ->options(fn (): array => self::paymentMethodOptions(self::livewireRecord()))
-                                ->disabled(fn (): bool => self::isSharedPriceReturnLeg())
-                                ->dehydrated(fn (): bool => ! self::isSharedPriceReturnLeg())
+                                ->helperText(fn (mixed $livewire): ?string => self::passageNotice($livewire))
                                 ->validationMessages([
                                     'in' => 'El método de pago seleccionado no es válido.',
                                 ]),
@@ -290,17 +283,31 @@ class EditTicketForm
     }
 
     /**
-     * Tramo de vuelta con precio compartido: no se edita acá.
+     * Aviso de que el precio y el método de pago se aplican a todo el pasaje,
+     * con el número del otro boleto. Null si el boleto no tiene otro tramo
+     * vigente (solo ida, o el otro tramo eliminado).
      *
      * Ojo: en esta página los closures del schema NO reciben `$record`
      * (el schema no está atado al modelo y resuelve null), así que el boleto
-     * se lee del componente Livewire con livewireRecord().
+     * se lee del componente Livewire.
      */
-    private static function isSharedPriceReturnLeg(mixed $livewire = null): bool
+    public static function passageNotice(mixed $livewire = null): ?string
     {
         $record = $livewire instanceof EditTicket ? $livewire->getRecord() : self::livewireRecord();
 
-        return $record instanceof Ticket && EditTicket::isReturnLegWithSharedPrice($record);
+        if (! $record instanceof Ticket) {
+            return null;
+        }
+
+        $other = $record->passageTickets()->first(fn (Ticket $ticket): bool => ! $ticket->is($record));
+
+        if (! $other instanceof Ticket) {
+            return null;
+        }
+
+        $leg = $other->isReturnLeg() ? 'de vuelta' : 'de ida';
+
+        return "Se aplica a todo el pasaje: también cambia en el boleto {$leg} N° {$other->id}.";
     }
 
     /** Closures de acceso usados por EditTicket (evita duplicar lógica). */

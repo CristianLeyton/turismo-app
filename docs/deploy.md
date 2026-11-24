@@ -86,3 +86,38 @@ Si no cambió nada de la tabla, ese paso se puede saltear.
       defecto, p. ej. `tickets.edit`): otorgarla desde la matriz de Roles y
       configurar su setting si tiene (p. ej. "Pedir contraseña al editar
       boletos" en Configuración).
+
+## 7. Avisos para el próximo deploy
+
+### Precio por boleto: reparto de los pasajes de ida y vuelta
+
+Desde este cambio cada boleto guarda su propio precio: en un ida y vuelta, la
+vuelta deja de valer $0. Las ventas nuevas ya se emiten así. Los pasajes
+vendidos antes se reparten con un comando aparte, **después** de migrar, en
+cada empresa:
+
+```bash
+# 1. Backup (paso 3.1) y migración (paso 3.3): solo agrega la columna
+#    tickets.price_before_split, no toca ningún boleto.
+php artisan migrate --force
+
+# 2. Simulación: informa cuántos pasajes se reparten, cuántos se excluyen y por
+#    qué, y si los totales de ventas quedan idénticos. No modifica nada.
+php artisan tickets:repartir-precios --simular
+
+# 3. Si el informe dice "Totales ... idénticos", aplicar el reparto.
+php artisan tickets:repartir-precios
+```
+
+- El comando no cambia ningún total: lo verifica por venta y por vendedor, día
+  y método de pago, y si algo difiere en un centavo deshace todo.
+- No toca los pasajes con un tramo eliminado, con métodos de pago distintos en
+  la ida y la vuelta, con la vuelta con precio ni de ventas eliminadas: quedan
+  con la ida con todo el precio y la vuelta en $0.
+- Cada boleto repartido deja en su historial el cambio de precio a nombre del
+  Super Administrador (usuario 1). Si ese usuario no existe, el comando se
+  corta sin modificar nada.
+- Se puede correr más de una vez: lo ya repartido no se vuelve a tocar. El
+  precio original queda en `tickets.price_before_split`.
+- Entre la migración y el paso 3, la vuelta de los pasajes viejos sigue
+  mostrando $0. No es un error.

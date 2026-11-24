@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Tickets\Pages;
 
 use App\Filament\Actions\TicketDeliveryAction;
+use App\Filament\Resources\Tickets\Schemas\TicketRescheduleForm;
 use App\Filament\Resources\Tickets\TicketResource;
 use App\Models\Setting;
 use App\Models\Ticket;
@@ -104,7 +105,21 @@ class ViewTicket extends ViewRecord
                         .'?ticket='.$ticketId;
                 }),
             self::configurePasswordConfirmation(
-                DeleteAction::make()->icon('heroicon-m-trash'),
+                DeleteAction::make()
+                    ->icon('heroicon-m-trash')
+                    // Cada boleto tiene su precio: eliminarlo baja las ventas
+                    // del vendedor. Si el pasajero no viaja pero no se le
+                    // devuelve el dinero, lo que corresponde es la fecha abierta.
+                    ->modalDescription(fn (Ticket $record): string => self::deletionWarning($record))
+                    ->extraModalFooterActions(fn (Ticket $record): array => TicketRescheduleForm::canOpenDate($record)
+                        ? [
+                            Action::make('reschedule_instead')
+                                ->label('Reprogramar boleto')
+                                ->icon('heroicon-m-arrow-path')
+                                ->color('warning')
+                                ->url(TicketResource::getUrl('reschedule', ['record' => $record]).'?ticket='.$record->id),
+                        ]
+                        : []),
                 withReason: true,
             ),
             self::configurePasswordConfirmation(ForceDeleteAction::make()),
@@ -161,6 +176,26 @@ class ViewTicket extends ViewRecord
                     );
                 }),
         ];
+    }
+
+    /**
+     * Aviso del modal de eliminación: cuánto vale el boleto y a qué vendedor
+     * se le descuenta. Con los permisos para dejarlo con fecha abierta, sugiere
+     * esa salida para el pasajero que no viaja pero no recibe devolución.
+     */
+    public static function deletionWarning(Ticket $record): string
+    {
+        $price = (float) $record->price;
+        $amount = '$'.number_format($price, fmod($price, 1.0) === 0.0 ? 0 : 2, ',', '.');
+        $seller = $record->sale?->user?->name ?? 'su vendedor';
+
+        $warning = "Este boleto vale {$amount}. Al eliminarlo se descuenta de las ventas de {$seller}.";
+
+        if (TicketRescheduleForm::canOpenDate($record)) {
+            $warning .= ' Si el pasajero no viaja pero no se le devuelve el dinero, usá Reprogramar boleto > Dejar con fecha abierta.';
+        }
+
+        return $warning;
     }
 
     /**

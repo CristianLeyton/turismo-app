@@ -535,9 +535,9 @@ class CreateTicket extends CreateRecord
         // distinto del que se le informó al pasajero.
         $data = $this->applyFixedPrice($data);
 
-        // Cómo se vendió la ida (precio fijo con su seguro, o a mano): queda
-        // en el boleto para que editar el menor no dependa de la grilla.
-        $outboundPricing = FixedTicketPrice::outboundPricingAttributes();
+        // Cómo se vendió el pasaje (precio fijo con su seguro, o a mano): queda
+        // en la ida y en la vuelta para que editar el menor no dependa de la grilla.
+        $pricing = FixedTicketPrice::pricingAttributes();
 
         // 0.f Una persona por venta y por viaje: sin DNI repetidos dentro de
         // la venta (adultos y menores) y sin DNI que ya tengan boleto en el
@@ -551,7 +551,7 @@ class CreateTicket extends CreateRecord
             // tramos se confirman juntos o no se crea nada. Los viajes quedan
             // bloqueados hasta el commit (las verificaciones con bloqueo de
             // Trip corren como savepoints de esta transacción).
-            $firstTicket = DB::transaction(function () use ($data, $outboundPricing): Model {
+            $firstTicket = DB::transaction(function () use ($data, $pricing): Model {
                 $this->lockSaleTrips($data);
 
                 $conflicts = TripPassengerConflicts::find(
@@ -607,7 +607,7 @@ class CreateTicket extends CreateRecord
                 $sellWithoutDateVuelta = (bool) ($data['sell_without_date_vuelta'] ?? false);
 
                 if ($sellWithoutDateIda || $sellWithoutDateVuelta) {
-                    return $this->createPendingTickets($sale, $data, $adultPassengers, $sellWithoutDateIda, $sellWithoutDateVuelta, $outboundPricing);
+                    return $this->createPendingTickets($sale, $data, $adultPassengers, $sellWithoutDateIda, $sellWithoutDateVuelta, $pricing);
                 }
 
                 // 3. Preparar datos de tickets con validación de asientos
@@ -670,9 +670,9 @@ class CreateTicket extends CreateRecord
                         'observation' => $data['observation'] ?? null,
                         'origin_location_id' => $data['origin_location_id'],
                         'destination_location_id' => $data['destination_location_id'],
-                        'price' => $passengerData['price'] ?? 0,
+                        'price' => self::legPrice($data, $passengerData, 0),
                         'payment_method' => $passengerData['payment_method'] ?? null,
-                    ] + $outboundPricing;
+                    ] + $pricing;
                 }
 
                 $result = $trip->createTicketsWithLock($ticketsData);
@@ -737,9 +737,9 @@ class CreateTicket extends CreateRecord
                             'observation' => $data['observation'] ?? null,
                             'origin_location_id' => $data['destination_location_id'],
                             'destination_location_id' => $data['origin_location_id'],
-                            'price' => 0, // Return trip price is already captured on the outbound ticket
+                            'price' => self::legPrice($data, $passengerData, 1),
                             'payment_method' => $passengerData['payment_method'] ?? null,
-                        ];
+                        ] + $pricing;
                     }
 
                     $returnResult = $returnTrip->createTicketsWithLock($returnTicketsData);
@@ -785,6 +785,21 @@ class CreateTicket extends CreateRecord
      * Bloquea los viajes de la venta (ida y vuelta) en orden de id, para que
      * dos ventas de ida y vuelta cruzadas no se bloqueen mutuamente.
      */
+    /**
+     * Precio de un tramo del pasajero: su precio (el del pasaje) repartido
+     * entre la ida (0) y la vuelta (1) con la regla única de reparto. Solo
+     * ida se lleva el pasaje entero.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $passengerData
+     */
+    private static function legPrice(array $data, array $passengerData, int $leg): float
+    {
+        $legs = ($data['is_round_trip'] ?? false) ? 2 : 1;
+
+        return FixedTicketPrice::split($passengerData['price'] ?? 0, $legs)[$leg] ?? 0.0;
+    }
+
     /**
      * Con el precio fijo prendido, reemplaza el precio de cada pasajero por el
      * calculado. Si la configuración no coincide con la que vio el vendedor,
@@ -834,7 +849,7 @@ class CreateTicket extends CreateRecord
         $isRoundTrip = (bool) ($data['is_round_trip'] ?? false);
 
         foreach (array_keys($data['passengers'] ?? []) as $key) {
-            $data['passengers'][$key]['price'] = FixedTicketPrice::forPassenger(
+            $data['passengers'][$key]['price'] = FixedTicketPrice::forPassage(
                 (bool) ($data['passengers'][$key]['travels_with_child'] ?? false),
                 $isRoundTrip,
             );
@@ -978,9 +993,9 @@ class CreateTicket extends CreateRecord
      *  - Mixto (ida con fecha + vuelta sin fecha): ida normal (con viaje y
      *    asiento via createTicketsWithLock) + vuelta pendiente is_return_leg=true.
      *
-     * @param  array{price_mode: string, child_insurance: int|null}  $outboundPricing  Cómo se vendió la ida; la vuelta no lo lleva.
+     * @param  array{price_mode: string, child_insurance: int|null}  $pricing  Cómo se vendió el pasaje; lo llevan la ida y la vuelta.
      */
-    private function createPendingTickets(Sale $sale, array $data, Collection $adultPassengers, bool $idaSinFecha, bool $vueltaSinFecha, array $outboundPricing): Model
+    private function createPendingTickets(Sale $sale, array $data, Collection $adultPassengers, bool $idaSinFecha, bool $vueltaSinFecha, array $pricing): Model
     {
         $isRoundTrip = (bool) ($data['is_round_trip'] ?? false);
 
@@ -1012,9 +1027,9 @@ class CreateTicket extends CreateRecord
                     'observation' => $data['observation'] ?? null,
                     'origin_location_id' => $data['origin_location_id'],
                     'destination_location_id' => $data['destination_location_id'],
-                    'price' => $passengerData['price'] ?? 0,
+                    'price' => self::legPrice($data, $passengerData, 0),
                     'payment_method' => $passengerData['payment_method'] ?? null,
-                ] + $outboundPricing);
+                ] + $pricing);
             }
         } else {
             // Ida CON fecha (modo mixto: sólo la vuelta va sin fecha) →
@@ -1066,9 +1081,9 @@ class CreateTicket extends CreateRecord
                     'observation' => $data['observation'] ?? null,
                     'origin_location_id' => $data['origin_location_id'],
                     'destination_location_id' => $data['destination_location_id'],
-                    'price' => $passengerData['price'] ?? 0,
+                    'price' => self::legPrice($data, $passengerData, 0),
                     'payment_method' => $passengerData['payment_method'] ?? null,
-                ] + $outboundPricing;
+                ] + $pricing;
             }
 
             $result = $trip->createTicketsWithLock($ticketsData);
@@ -1096,9 +1111,9 @@ class CreateTicket extends CreateRecord
                         'observation' => $data['observation'] ?? null,
                         'origin_location_id' => $data['destination_location_id'],
                         'destination_location_id' => $data['origin_location_id'],
-                        'price' => 0, // El precio vive en el boleto de ida.
+                        'price' => self::legPrice($data, $passengerData, 1),
                         'payment_method' => $passengerData['payment_method'] ?? null,
-                    ]);
+                    ] + $pricing);
                 }
             } else {
 
@@ -1144,9 +1159,9 @@ class CreateTicket extends CreateRecord
                         'observation' => $data['observation'] ?? null,
                         'origin_location_id' => $data['destination_location_id'],
                         'destination_location_id' => $data['origin_location_id'],
-                        'price' => 0, // El precio vive en el boleto de ida.
+                        'price' => self::legPrice($data, $passengerData, 1),
                         'payment_method' => $passengerData['payment_method'] ?? null,
-                    ];
+                    ] + $pricing;
                 }
 
                 $returnResult = $returnTrip->createTicketsWithLock($returnTicketsData);

@@ -252,6 +252,56 @@ class TicketPdfConsistencyTest extends TestCase
     /**
      * @return array<int, Ticket>
      */
+    public function test_la_hoja_de_ida_y_vuelta_muestra_el_precio_de_cada_tramo_y_el_total(): void
+    {
+        [$ida, $vuelta] = $this->roundTripOnePassenger();
+        $ida->update(['price' => 78000]);
+        $vuelta->update(['price' => 78000]);
+
+        $html = $this->pdfHtml(collect([$ida->fresh(), $vuelta->fresh()]));
+
+        // Precio del boleto y total del pasaje en el mismo renglón, en las dos hojas.
+        $this->assertSame(2, substr_count($html, '<strong>Precio boleto:</strong> $78.000,00 (Ida y vuelta: $156.000,00)<br>'));
+    }
+
+    public function test_con_el_otro_tramo_eliminado_muestra_solo_el_precio_del_tramo(): void
+    {
+        [$ida, $vuelta] = $this->roundTripOnePassenger();
+        $vuelta->update(['price' => 78000]);
+        $ida->delete();
+
+        $html = $this->pdfHtml(collect([$vuelta->fresh()]));
+
+        $this->assertStringContainsString('$78.000,00', $html);
+        $this->assertStringContainsString('<strong>Precio boleto:</strong> $78.000,00<br>', $html);
+        $this->assertStringNotContainsString('Ida y vuelta:', $html);
+    }
+
+    public function test_un_boleto_solo_ida_no_muestra_total_de_pasaje(): void
+    {
+        [$first] = $this->oneWayTwoPassengers();
+
+        $html = $this->pdfHtml(collect([$first]));
+
+        $this->assertStringContainsString('<strong>Precio boleto:</strong> $15.000,00<br>', $html);
+        $this->assertStringNotContainsString('Ida y vuelta:', $html);
+    }
+
+    /**
+     * HTML de la vista del PDF para los boletos dados (lo que dompdf recibe).
+     *
+     * @param  \Illuminate\Support\Collection<int, Ticket>  $tickets
+     */
+    private function pdfHtml(\Illuminate\Support\Collection $tickets): string
+    {
+        return view('tickets.pdf.passenger-tickets', [
+            'sale' => $tickets->first()->sale,
+            'tickets' => $tickets,
+            'passenger' => $tickets->first()->passenger,
+            'hasChild' => false,
+        ])->render();
+    }
+
     private function fixtures(): array
     {
         [$roundTripOutbound] = $this->roundTripOnePassenger();

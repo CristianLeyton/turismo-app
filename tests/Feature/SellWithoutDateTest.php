@@ -502,13 +502,13 @@ class SellWithoutDateTest extends TestCase
         $ida = $tickets->first();
         $vuelta = $tickets->last();
 
-        // Ida: flujo normal, viaje y asiento reales, precio propio.
+        // Ida: flujo normal, viaje y asiento reales, su parte del pasaje de 15000.
         $this->assertSame($trip->id, $ida->trip_id);
         $this->assertNotNull($ida->seat_id);
         $this->assertTrue((bool) $ida->is_round_trip);
         $this->assertNull($ida->return_trip_id);
         $this->assertFalse((bool) $ida->is_return_leg);
-        $this->assertEquals(15000.0, (float) $ida->price);
+        $this->assertEquals(7500.0, (float) $ida->price);
 
         // Vuelta: pendiente, marcada explícita como tramo de vuelta.
         $this->assertNull($vuelta->trip_id);
@@ -517,13 +517,11 @@ class SellWithoutDateTest extends TestCase
         $this->assertTrue((bool) $vuelta->is_return_leg);
         $this->assertTrue($vuelta->isReturnLeg());
         $this->assertTrue($vuelta->isPendingDate());
-        $this->assertEquals(0.0, (float) $vuelta->price);
+        $this->assertEquals(7500.0, (float) $vuelta->price);
         // Dirección invertida (regreso).
         $this->assertSame($salta->id, $vuelta->origin_location_id);
         $this->assertSame($oran->id, $vuelta->destination_location_id);
 
-        // El precio de la vuelta se muestra vía el boleto de ida.
-        $this->assertEquals(15000.0, $vuelta->display_price);
         $this->assertEquals(15000.0, (float) $sale->total_amount);
     }
 
@@ -830,14 +828,14 @@ class SellWithoutDateTest extends TestCase
         $this->assertSame($returnTrip->id, (int) $ida->return_trip_id);
         $this->assertNotNull($ida->returnTrip);
         $this->assertSame($vueltaDate, $ida->returnTrip->trip_date->format('Y-m-d'));
-        $this->assertEquals(15000.0, (float) $ida->price);
+        $this->assertEquals(7500.0, (float) $ida->price);
 
         // Vuelta con su viaje y asiento reales.
         $this->assertSame($returnTrip->id, $vuelta->trip_id);
         $this->assertSame($returnSeat->id, $vuelta->seat_id);
         $this->assertTrue((bool) $vuelta->is_return_leg);
         $this->assertFalse($vuelta->isPendingDate());
-        $this->assertEquals(0.0, (float) $vuelta->price);
+        $this->assertEquals(7500.0, (float) $vuelta->price);
         $this->assertSame($salta->id, $vuelta->origin_location_id);
         $this->assertSame($oran->id, $vuelta->destination_location_id);
 

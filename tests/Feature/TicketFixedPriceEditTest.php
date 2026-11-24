@@ -128,19 +128,18 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertEquals(5000, (float) $edit->new_value);
     }
 
-    public function test_la_vuelta_de_un_boleto_vendido_a_mano_sigue_sin_precio_propio(): void
+    public function test_la_vuelta_de_un_pasaje_vendido_a_mano_edita_el_precio_del_pasaje(): void
     {
         [$ida, $vuelta] = $this->roundTrip(9000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
 
         $this->editor($vuelta)
-            ->assertFormFieldDisabled('price')
+            ->assertFormFieldEnabled('price')
             ->set('data.price', '7000')
-            ->set('data.first_name', 'Juan')
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(0, $vuelta->fresh()->price);
-        $this->assertEquals(9000, $ida->fresh()->price);
+        $this->assertEquals(3500, $ida->fresh()->price);
+        $this->assertEquals(3500, $vuelta->fresh()->price);
     }
 
     // ====================== Ajuste del seguro ======================
@@ -155,7 +154,7 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertEquals(5800, $this->sale->fresh()->total_amount);
     }
 
-    public function test_agregar_el_menor_en_la_vuelta_ajusta_la_ida(): void
+    public function test_agregar_el_menor_en_la_vuelta_suma_el_seguro_en_la_vuelta(): void
     {
         [$ida, $vuelta] = $this->roundTrip(10000, withChild: false);
 
@@ -164,26 +163,28 @@ class TicketFixedPriceEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(10800, $ida->fresh()->price);
-        $this->assertEquals(0, $vuelta->fresh()->price);
+        $this->assertEquals(5000, $ida->fresh()->price);
+        $this->assertEquals(5800, $vuelta->fresh()->price);
         $this->assertEquals(10800, $this->sale->fresh()->total_amount);
 
-        $edit = TicketEdit::where('ticket_id', $ida->id)->where('field', 'price')->sole();
-        $this->assertSame('10000', $edit->old_value);
-        $this->assertSame('10800', $edit->new_value);
-        $this->assertSame('Avisó por teléfono (menor modificado en la vuelta)', $edit->reason);
+        $edit = TicketEdit::where('ticket_id', $vuelta->id)->where('field', 'price')->sole();
+        $this->assertEquals(5000, (float) $edit->old_value);
+        $this->assertEquals(5800, (float) $edit->new_value);
+        $this->assertSame('Avisó por teléfono', $edit->reason);
+        $this->assertDatabaseMissing('ticket_edits', ['ticket_id' => $ida->id, 'field' => 'price']);
     }
 
-    public function test_quitar_el_menor_en_la_ida_resta_el_seguro(): void
+    public function test_quitar_el_menor_en_la_ida_resta_el_seguro_solo_en_la_ida(): void
     {
-        [$ida] = $this->roundTrip(11600, withChild: true);
+        [$ida, $vuelta] = $this->roundTrip(11600, withChild: true);
 
         $this->editor($ida)
             ->set('data.travels_with_child', false)
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(10800, $ida->fresh()->price);
+        $this->assertEquals(5000, $ida->fresh()->price);
+        $this->assertEquals(5800, $vuelta->fresh()->price);
     }
 
     public function test_el_ajuste_usa_el_seguro_vigente_del_mismo_periodo(): void
@@ -244,8 +245,8 @@ class TicketFixedPriceEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(145000, $ida->fresh()->price);
-        $this->assertEquals(0, $vuelta->fresh()->price);
+        $this->assertEquals(70000, $ida->fresh()->price);
+        $this->assertEquals(75000, $vuelta->fresh()->price);
     }
 
     public function test_con_seguro_cero_el_precio_no_cambia(): void
@@ -259,16 +260,54 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertDatabaseMissing('ticket_edits', ['ticket_id' => $ticket->id, 'field' => 'price']);
     }
 
-    public function test_vuelta_sin_ida_vigente_no_guarda_nada(): void
+    public function test_vuelta_con_la_ida_eliminada_ajusta_su_propio_precio(): void
     {
         [$ida, $vuelta] = $this->roundTrip(10000, withChild: false);
         $ida->delete();
 
-        $this->addChild($this->editor($vuelta))->call('save')->assertNotified();
+        $this->addChild($this->editor($vuelta))->call('save')->assertHasNoErrors();
 
-        $this->assertFalse((bool) $vuelta->fresh()->travels_with_child);
-        $this->assertSame(0, $this->passenger->children()->count());
-        $this->assertSame(0, TicketEdit::count());
+        $this->assertTrue((bool) $vuelta->fresh()->travels_with_child);
+        $this->assertEquals(5800, $vuelta->fresh()->price);
+    }
+
+    public function test_vuelta_de_un_pasaje_viejo_sin_repartir_suma_el_seguro_en_la_vuelta(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(10000, withChild: false, split: false);
+
+        $this->addChild($this->editor($vuelta))->call('save')->assertHasNoErrors();
+
+        $this->assertEquals(10000, $ida->fresh()->price);
+        $this->assertEquals(800, $vuelta->fresh()->price);
+    }
+
+    public function test_quitar_el_menor_en_la_vuelta_de_un_pasaje_viejo_descuenta_el_seguro_de_la_ida(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(11600, withChild: true, split: false);
+        $vuelta->update(['travels_with_child' => true]);
+
+        $editor = $this->editor($vuelta)->set('data.travels_with_child', false);
+
+        $this->assertStringContainsString("Precio del boleto de ida N° {$ida->id}: $11.600 → $10.800", $this->summary($editor));
+
+        $editor->call('save')->assertHasNoErrors();
+
+        // La vuelta en $0 no puede bajar: el seguro sale de la ida, que lo cobró.
+        $this->assertEquals(10800, $ida->fresh()->price);
+        $this->assertEquals(0, $vuelta->fresh()->price);
+        $this->assertEquals(10800, $this->sale->fresh()->total_amount);
+        $this->assertDatabaseHas('ticket_edits', ['ticket_id' => $ida->id, 'field' => 'price', 'old_value' => '11600', 'new_value' => '10800']);
+    }
+
+    public function test_vuelta_de_un_pasaje_viejo_toma_el_modo_de_su_ida(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(9000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL], split: false);
+
+        $this->addChild($this->editor($vuelta))->call('save')->assertHasNoErrors();
+
+        // La ida se vendió a mano: el menor no cambia ningún precio.
+        $this->assertEquals(9000, $ida->fresh()->price);
+        $this->assertEquals(0, $vuelta->fresh()->price);
     }
 
     public function test_el_resumen_de_confirmacion_muestra_el_cambio_de_precio(): void
@@ -280,13 +319,14 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertStringContainsString('Precio: $5.000 → $5.800', $summary);
     }
 
-    public function test_el_resumen_desde_la_vuelta_nombra_el_boleto_de_ida(): void
+    public function test_el_resumen_desde_la_vuelta_muestra_el_cambio_de_la_vuelta(): void
     {
         [, $vuelta] = $this->roundTrip(10000, withChild: false);
 
         $summary = $this->summary($this->addChild($this->editor($vuelta)));
 
-        $this->assertStringContainsString('Precio del boleto de ida: $10.000 → $10.800', $summary);
+        $this->assertStringContainsString('Precio: $5.000 → $5.800', $summary);
+        $this->assertStringNotContainsString('boleto de ida', $summary);
     }
 
     // ====================== Ajuste según el modo registrado ======================
@@ -301,7 +341,7 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertEquals(5800, $ticket->fresh()->price);
     }
 
-    public function test_fijo_agregar_el_menor_en_la_vuelta_ajusta_la_ida_con_su_seguro(): void
+    public function test_fijo_agregar_el_menor_en_la_vuelta_suma_su_seguro_registrado(): void
     {
         $this->configureFixedPrice(true, 5000, 3000);
         [$ida, $vuelta] = $this->roundTrip(10000, withChild: false, pricing: $this->fixed(800));
@@ -311,8 +351,8 @@ class TicketFixedPriceEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(10800, $ida->fresh()->price);
-        $this->assertEquals(0, $vuelta->fresh()->price);
+        $this->assertEquals(5000, $ida->fresh()->price);
+        $this->assertEquals(5800, $vuelta->fresh()->price);
     }
 
     public function test_fijo_quitar_el_menor_en_la_ida_resta_el_seguro_registrado(): void
@@ -324,7 +364,7 @@ class TicketFixedPriceEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(10800, $ida->fresh()->price);
+        $this->assertEquals(5000, $ida->fresh()->price);
     }
 
     public function test_fijo_ignora_el_seguro_cambiado_en_la_grilla(): void
@@ -366,7 +406,7 @@ class TicketFixedPriceEditTest extends TestCase
         $this->assertDatabaseMissing('ticket_edits', ['ticket_id' => $ticket->id, 'field' => 'price']);
     }
 
-    public function test_manual_desde_la_vuelta_no_cambia_el_precio_de_la_ida(): void
+    public function test_manual_desde_la_vuelta_no_cambia_ningun_precio(): void
     {
         [$ida, $vuelta] = $this->roundTrip(9000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
 
@@ -375,7 +415,8 @@ class TicketFixedPriceEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertEquals(9000, $ida->fresh()->price);
+        $this->assertEquals(4500, $ida->fresh()->price);
+        $this->assertEquals(4500, $vuelta->fresh()->price);
         $this->assertTrue((bool) $vuelta->fresh()->travels_with_child);
     }
 
@@ -476,10 +517,14 @@ class TicketFixedPriceEditTest extends TestCase
     }
 
     /**
-     * @param  array<string, mixed>  $pricing  Modo y seguro registrados en la ida.
+     * Ida y vuelta de un pasaje de `$price`. Repartido (como se vende ahora),
+     * cada tramo vale la mitad y registra el modo y el seguro. Sin repartir
+     * (pasaje viejo), la ida lleva todo, con el modo, y la vuelta vale 0.
+     *
+     * @param  array<string, mixed>  $pricing  Modo y seguro registrados en la venta.
      * @return array{Ticket, Ticket}
      */
-    private function roundTrip(int $price, bool $withChild, array $pricing = []): array
+    private function roundTrip(int $price, bool $withChild, array $pricing = [], bool $split = true): array
     {
         if ($withChild) {
             $this->addExistingChild();
@@ -494,17 +539,17 @@ class TicketFixedPriceEditTest extends TestCase
         ];
 
         $ida = Ticket::create($base + [
-            'price' => $price,
+            'price' => $split ? $price / 2 : $price,
             'is_return_leg' => false,
             'origin_location_id' => $this->oran->id,
             'destination_location_id' => $this->salta->id,
         ] + $pricing);
         $vuelta = Ticket::create($base + [
-            'price' => 0,
+            'price' => $split ? $price / 2 : 0,
             'is_return_leg' => true,
             'origin_location_id' => $this->salta->id,
             'destination_location_id' => $this->oran->id,
-        ]);
+        ] + ($split ? $pricing : []));
         $this->sale->recalculateTotal();
 
         return [$ida, $vuelta];

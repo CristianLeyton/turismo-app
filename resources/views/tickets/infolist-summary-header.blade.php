@@ -175,7 +175,8 @@
                     class="bg-sky-100 border border-sky-400 text-sky-700 px-4 py-3 rounded dark:bg-sky-800 dark:border-sky-700 dark:text-sky-300">
                     <strong class="font-semibold">Tramo de vuelta de un pasaje diferido</strong><br>
                     @if ($outboundTicket)
-                        <span class="text-sm">Boleto de ida N°{{ $outboundTicket->id }}. El precio del pasaje está en ese boleto.</span>
+                        {{-- Solo en pasajes vendidos antes del precio por boleto y sin repartir: la vuelta quedó en $0. --}}
+                        <span class="text-sm">Boleto de ida N°{{ $outboundTicket->id }}.@if ((float) $record->price === 0.0 && (float) $outboundTicket->price > 0) El precio del pasaje está en ese boleto.@endif</span>
                     @else
                         <span class="text-sm">El boleto de ida de este pasaje no está disponible.</span>
                     @endif

@@ -12,10 +12,11 @@
     $methodBadge = $record
         ? \App\Models\PaymentMethod::badgeClasses($record->payment_method)
         : 'bg-gray-500/10 text-gray-600 dark:text-gray-300';
-    $isReturnLegShared = $record
-        ? \App\Filament\Resources\Tickets\Pages\EditTicket::isReturnLegWithSharedPrice($record)
-        : false;
-    $price = $isReturnLegShared ? (float) $record->display_price : (float) ($record?->price ?? 0);
+    // Cada boleto tiene su propio precio, también la vuelta.
+    $price = (float) ($record?->price ?? 0);
+    // En un ida y vuelta con los dos tramos vigentes, además el total del pasaje.
+    $passage = $record?->passageTickets();
+    $passageTotal = $passage && $passage->count() === 2 ? (float) $passage->sum(fn ($leg) => (float) $leg->price) : null;
 @endphp
 
 <h2 class="text-2xl font-bold mb-4">Detalles de venta</h2>
@@ -42,8 +43,10 @@
             <div class="text-base font-semibold text-primary-600 dark:text-primary-400">
                 ${{ number_format($price, 0, ',', '.') }}
             </div>
-            @if ($isReturnLegShared)
-                <div class="text-xs text-gray-500 dark:text-gray-400">Precio del boleto de ida</div>
+            @if ($passageTotal !== null)
+                <div class="text-xs text-gray-500 dark:text-gray-400">
+                    Ida y vuelta: ${{ number_format($passageTotal, 0, ',', '.') }}
+                </div>
             @endif
         </div>
 

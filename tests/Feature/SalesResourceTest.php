@@ -185,6 +185,56 @@ class SalesResourceTest extends TestCase
         $this->assertSame(10000.0, (float) $detail->instance()->totals['ventas_total']);
     }
 
+    public function test_repartir_un_ida_y_vuelta_no_cambia_ningun_total(): void
+    {
+        $seller = $this->createSeller();
+        $sale = $this->createSaleFor($seller, '2026-11-10 09:00:00', [156000], 'cash');
+        $ida = $sale->tickets()->sole();
+        $ida->update(['is_round_trip' => true]);
+        $vuelta = $ida->replicate(['share_token', 'active_seat_guard']);
+        $vuelta->fill([
+            'is_return_leg' => true,
+            'price' => 0,
+            'origin_location_id' => $ida->destination_location_id,
+            'destination_location_id' => $ida->origin_location_id,
+        ])->save();
+        $this->createSaleFor($seller, '2026-11-10 10:00:00', [3000], 'transfer');
+        $this->createPaymentFor($seller, '2026-11-11', 20000, 'cash');
+
+        $before = $this->allTotals($seller);
+
+        // Mismo pasaje, repartido como lo venden las ventas nuevas.
+        $ida->update(['price' => 78000]);
+        $vuelta->update(['price' => 78000]);
+
+        $this->assertEquals($before, $this->allTotals($seller));
+        $this->assertSame(159000.0, $before['summary']['ventas']);
+        $this->assertSame(156000.0, $before['cash']['ventas']);
+    }
+
+    /**
+     * Totales del resumen (todos los métodos y solo efectivo) y del detalle
+     * del vendedor, para comparar dos estados de los mismos datos.
+     *
+     * @return array<string, mixed>
+     */
+    private function allTotals(User $seller): array
+    {
+        $detail = Livewire::test(\App\Livewire\SalesUserTickets::class, [
+            'userId' => $seller->id,
+            'from' => '2026-11-01',
+            'to' => '2026-11-30',
+            'payments' => [],
+        ])->instance()->totals;
+
+        return [
+            'summary' => $this->summaryTotals('2026-11-01', '2026-11-30'),
+            'cash' => $this->summaryTotals('2026-11-01', '2026-11-30', ['cash']),
+            'transfer' => $this->summaryTotals('2026-11-01', '2026-11-30', ['transfer']),
+            'detail' => collect($detail)->except('tickets_count')->all(),
+        ];
+    }
+
     /**
      * Totales de la tarjeta de resumen con la tabla montada en esos filtros.
      * Livewire::current() es el último componente del stack, como pasa al

@@ -128,6 +128,55 @@ class TicketFixedPriceSaleTest extends TestCase
             ->assertSee('$11.600');
     }
 
+    public function test_ida_y_vuelta_muestra_el_desglose_por_tramo(): void
+    {
+        Livewire::test(CreateTicket::class)
+            ->fillForm($this->roundTripFormState(withChild: true))
+            ->assertSee('$11.600')
+            ->assertSee('Ida $5.800 · Vuelta $5.800');
+    }
+
+    public function test_solo_ida_no_muestra_desglose(): void
+    {
+        Livewire::test(CreateTicket::class)
+            ->fillForm(['passengers' => [$this->formPassenger(withChild: true)]])
+            ->assertSee('$5.800')
+            ->assertDontSee('Ida $');
+    }
+
+    public function test_a_mano_el_desglose_reparte_el_monto_cargado(): void
+    {
+        $this->configureFixedPrice(false, 5000, 800);
+
+        $passenger = $this->formPassenger(withChild: false);
+        $passenger['price'] = 15001;
+
+        Livewire::test(CreateTicket::class)
+            ->fillForm(array_merge($this->roundTripFormState(withChild: false), ['passengers' => [$passenger]]))
+            ->assertSee('Ida $7.501 · Vuelta $7.500');
+    }
+
+    /**
+     * Estado del formulario de una venta de ida y vuelta con los dos viajes
+     * elegidos (sin viajes, el formulario apaga el diferido).
+     *
+     * @return array<string, mixed>
+     */
+    private function roundTripFormState(bool $withChild): array
+    {
+        return [
+            'bus_id' => $this->bus->id,
+            'origin_location_id' => $this->oran->id,
+            'destination_location_id' => $this->salta->id,
+            'trip_id' => $this->outboundTrip->id,
+            'trip_search_status' => 'available',
+            'return_trip_id' => $this->returnTrip->id,
+            'return_trip_search_status' => 'available',
+            'is_round_trip' => true,
+            'passengers' => [$this->formPassenger(withChild: $withChild)],
+        ];
+    }
+
     public function test_con_precio_fijo_apagado_el_precio_se_carga_a_mano(): void
     {
         $this->configureFixedPrice(false, 5000, 800);
@@ -154,12 +203,12 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertEquals(5800, Ticket::sole()->price);
     }
 
-    public function test_ida_y_vuelta_con_menor_cobra_todo_en_la_ida(): void
+    public function test_ida_y_vuelta_con_menor_reparte_el_pasaje(): void
     {
         $this->emit($this->roundTripPayload(withChild: true));
 
-        $this->assertEquals(11600, Ticket::where('is_return_leg', false)->sole()->price);
-        $this->assertEquals(0, Ticket::where('is_return_leg', true)->sole()->price);
+        $this->assertEquals(5800, Ticket::where('is_return_leg', false)->sole()->price);
+        $this->assertEquals(5800, Ticket::where('is_return_leg', true)->sole()->price);
         $this->assertEquals(11600, Sale::sole()->total_amount);
     }
 
@@ -174,7 +223,7 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertEquals(5000, Ticket::sole()->price);
     }
 
-    public function test_vuelta_sin_fecha_cobra_la_ida_y_vuelta_en_la_ida(): void
+    public function test_vuelta_sin_fecha_lleva_su_parte_del_pasaje(): void
     {
         $this->emit($this->roundTripPayload(overrides: [
             'sell_without_date_vuelta' => true,
@@ -182,8 +231,9 @@ class TicketFixedPriceSaleTest extends TestCase
             'return_seat_ids' => [],
         ]));
 
-        $this->assertEquals(10000, Ticket::where('is_return_leg', false)->sole()->price);
-        $this->assertEquals(0, Ticket::where('is_return_leg', true)->sole()->price);
+        $this->assertEquals(5000, Ticket::where('is_return_leg', false)->sole()->price);
+        $this->assertEquals(5000, Ticket::where('is_return_leg', true)->sole()->price);
+        $this->assertEquals(10000, Sale::sole()->total_amount);
     }
 
     public function test_ambos_tramos_sin_fecha_con_menor(): void
@@ -197,8 +247,8 @@ class TicketFixedPriceSaleTest extends TestCase
             'return_seat_ids' => [],
         ]));
 
-        $this->assertEquals(11600, Ticket::where('is_return_leg', false)->sole()->price);
-        $this->assertEquals(0, Ticket::where('is_return_leg', true)->sole()->price);
+        $this->assertEquals(5800, Ticket::where('is_return_leg', false)->sole()->price);
+        $this->assertEquals(5800, Ticket::where('is_return_leg', true)->sole()->price);
     }
 
     public function test_un_precio_manipulado_se_ignora(): void
@@ -223,7 +273,7 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertEquals(1500, Ticket::sole()->price);
     }
 
-    // ====================== Modo de precio registrado en la ida ======================
+    // ====================== Modo de precio registrado en el pasaje ======================
 
     public function test_solo_ida_registra_modo_fijo_y_el_seguro_aunque_no_viaje_un_menor(): void
     {
@@ -232,15 +282,15 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
-    public function test_ida_y_vuelta_registra_solo_en_la_ida(): void
+    public function test_ida_y_vuelta_registra_en_los_dos_tramos(): void
     {
         $this->emit($this->roundTripPayload(withChild: true));
 
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
-        $this->assertReturnLegHasNoPricing();
+        $this->assertReturnLegPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
-    public function test_vuelta_sin_fecha_registra_solo_en_la_ida(): void
+    public function test_vuelta_sin_fecha_registra_en_los_dos_tramos(): void
     {
         $this->emit($this->roundTripPayload(overrides: [
             'sell_without_date_vuelta' => true,
@@ -249,10 +299,10 @@ class TicketFixedPriceSaleTest extends TestCase
         ]));
 
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
-        $this->assertReturnLegHasNoPricing();
+        $this->assertReturnLegPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
-    public function test_ida_sin_fecha_con_vuelta_con_fecha_registra_solo_en_la_ida(): void
+    public function test_ida_sin_fecha_con_vuelta_con_fecha_registra_en_los_dos_tramos(): void
     {
         $this->emit($this->roundTripPayload(overrides: [
             'sell_without_date_ida' => true,
@@ -261,10 +311,10 @@ class TicketFixedPriceSaleTest extends TestCase
         ]));
 
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
-        $this->assertReturnLegHasNoPricing();
+        $this->assertReturnLegPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
-    public function test_ambos_tramos_sin_fecha_registra_solo_en_la_ida(): void
+    public function test_ambos_tramos_sin_fecha_registra_en_los_dos_tramos(): void
     {
         $this->emit($this->roundTripPayload(overrides: [
             'sell_without_date_ida' => true,
@@ -276,7 +326,7 @@ class TicketFixedPriceSaleTest extends TestCase
         ]));
 
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
-        $this->assertReturnLegHasNoPricing();
+        $this->assertReturnLegPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
     public function test_solo_ida_sin_fecha_registra_modo_fijo(): void
@@ -290,7 +340,7 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertOutboundPricing(Ticket::PRICE_MODE_FIXED, 800);
     }
 
-    public function test_con_precio_a_mano_la_ida_registra_modo_manual_sin_seguro(): void
+    public function test_con_precio_a_mano_el_pasaje_registra_modo_manual_sin_seguro(): void
     {
         $this->configureFixedPrice(false, 5000, 800);
         $payload = $this->roundTripPayload();
@@ -299,7 +349,9 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->emit($payload);
 
         $this->assertOutboundPricing(Ticket::PRICE_MODE_MANUAL, null);
-        $this->assertReturnLegHasNoPricing();
+        $this->assertReturnLegPricing(Ticket::PRICE_MODE_MANUAL, null);
+        $this->assertEquals(750, Ticket::where('is_return_leg', false)->sole()->price);
+        $this->assertEquals(750, Ticket::where('is_return_leg', true)->sole()->price);
     }
 
     public function test_cambiar_o_borrar_el_periodo_no_cambia_el_seguro_registrado(): void
@@ -396,8 +448,8 @@ class TicketFixedPriceSaleTest extends TestCase
             'return_seat_ids' => [],
         ]));
 
-        $this->assertEquals(140000, Ticket::where('is_return_leg', false)->sole()->price);
-        $this->assertEquals(0, Ticket::where('is_return_leg', true)->sole()->price);
+        $this->assertEquals(70000, Ticket::where('is_return_leg', false)->sole()->price);
+        $this->assertEquals(70000, Ticket::where('is_return_leg', true)->sole()->price);
     }
 
     // ====================== Venta sin período vigente ======================
@@ -494,12 +546,12 @@ class TicketFixedPriceSaleTest extends TestCase
         $this->assertSame($insurance, $ida->child_insurance);
     }
 
-    private function assertReturnLegHasNoPricing(): void
+    private function assertReturnLegPricing(string $mode, ?int $insurance): void
     {
         $vuelta = Ticket::where('is_return_leg', true)->sole();
 
-        $this->assertNull($vuelta->price_mode);
-        $this->assertNull($vuelta->child_insurance);
+        $this->assertSame($mode, $vuelta->price_mode);
+        $this->assertSame($insurance, $vuelta->child_insurance);
     }
 
     private function emit(array $data, ?CreateTicket $page = null): Ticket

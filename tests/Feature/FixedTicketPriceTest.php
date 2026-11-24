@@ -101,7 +101,7 @@ class FixedTicketPriceTest extends TestCase
         $this->seasonPeriods();
         $this->travelTo(Carbon::parse('2026-12-02 00:00'));
 
-        $this->assertSame(168000, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
+        $this->assertSame(168000, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
     }
 
     public function test_el_ultimo_dia_de_un_periodo_sigue_su_monto(): void
@@ -145,17 +145,60 @@ class FixedTicketPriceTest extends TestCase
     {
         $this->configureFixedPrice(true, 5000, 800);
 
-        $this->assertSame(5000, FixedTicketPrice::forPassenger(withChild: false, isRoundTrip: false));
-        $this->assertSame(5800, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
-        $this->assertSame(10000, FixedTicketPrice::forPassenger(withChild: false, isRoundTrip: true));
-        $this->assertSame(11600, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: true));
+        $this->assertSame(5000, FixedTicketPrice::forPassage(withChild: false, isRoundTrip: false));
+        $this->assertSame(5800, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
+        $this->assertSame(10000, FixedTicketPrice::forPassage(withChild: false, isRoundTrip: true));
+        $this->assertSame(11600, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: true));
+    }
+
+    // ====================== Reparto del pasaje ======================
+
+    public function test_un_pasaje_par_se_reparte_en_mitades(): void
+    {
+        $this->assertSame([78000.0, 78000.0], FixedTicketPrice::split(156000, 2));
+    }
+
+    public function test_un_pasaje_impar_no_deja_centavos_el_peso_que_sobra_va_a_la_ida(): void
+    {
+        $this->assertSame([7501.0, 7500.0], FixedTicketPrice::split(15001, 2));
+    }
+
+    public function test_los_centavos_del_pasaje_quedan_en_la_ida(): void
+    {
+        $this->assertSame([50.01, 50.0], FixedTicketPrice::split('100.01', 2));
+        $this->assertSame([7500.5, 7500.0], FixedTicketPrice::split('15000.50', 2));
+        $this->assertSame([7501.99, 7500.0], FixedTicketPrice::split('15001.99', 2));
+    }
+
+    public function test_un_pasaje_en_pesos_enteros_nunca_deja_centavos(): void
+    {
+        foreach ([1, 3, 15001, 32000, 99999, 156001, 999999] as $passage) {
+            foreach (FixedTicketPrice::split($passage, 2) as $leg) {
+                $this->assertSame(0.0, fmod($leg, 1.0), "Pasaje {$passage}");
+            }
+        }
+    }
+
+    public function test_solo_ida_no_se_reparte(): void
+    {
+        $this->assertSame([70000.0], FixedTicketPrice::split(70000, 1));
+    }
+
+    public function test_el_reparto_siempre_suma_el_pasaje(): void
+    {
+        foreach (['0', '0.01', '0.03', '1', '99.99', '12345.67', '999999'] as $passage) {
+            [$outbound, $return] = FixedTicketPrice::split($passage, 2);
+
+            $this->assertSame((int) round((float) $passage * 100), (int) round($outbound * 100) + (int) round($return * 100), "Pasaje {$passage}");
+            $this->assertGreaterThanOrEqual($return, $outbound);
+        }
     }
 
     public function test_con_seguro_cero_el_menor_no_suma(): void
     {
         $this->configureFixedPrice(true, 5000, 0);
 
-        $this->assertSame(5000, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
+        $this->assertSame(5000, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
         $this->assertSame(0, FixedTicketPrice::insuranceDelta(hadChild: false, hasChild: true, saleDate: now()));
     }
 
@@ -238,15 +281,15 @@ class FixedTicketPriceTest extends TestCase
         $this->assertSame($before, FixedTicketPrice::snapshot());
     }
 
-    // ====================== Datos de precio de la ida ======================
+    // ====================== Datos de precio del pasaje ======================
 
-    public function test_con_precio_fijo_la_ida_registra_modo_fijo_y_el_seguro_de_hoy(): void
+    public function test_con_precio_fijo_el_pasaje_registra_modo_fijo_y_el_seguro_de_hoy(): void
     {
         $this->configureFixedPrice(true, 5000, 800);
 
         $this->assertSame(
             ['price_mode' => Ticket::PRICE_MODE_FIXED, 'child_insurance' => 800],
-            FixedTicketPrice::outboundPricingAttributes(),
+            FixedTicketPrice::pricingAttributes(),
         );
     }
 
@@ -255,16 +298,16 @@ class FixedTicketPriceTest extends TestCase
         $this->travelTo(Carbon::parse('2026-12-05 10:00'));
         $this->seasonPeriods();
 
-        $this->assertSame(8000, FixedTicketPrice::outboundPricingAttributes()['child_insurance']);
+        $this->assertSame(8000, FixedTicketPrice::pricingAttributes()['child_insurance']);
     }
 
-    public function test_con_precio_a_mano_la_ida_registra_modo_manual_sin_seguro(): void
+    public function test_con_precio_a_mano_el_pasaje_registra_modo_manual_sin_seguro(): void
     {
         $this->configureFixedPrice(false, 5000, 800);
 
         $this->assertSame(
             ['price_mode' => Ticket::PRICE_MODE_MANUAL, 'child_insurance' => null],
-            FixedTicketPrice::outboundPricingAttributes(),
+            FixedTicketPrice::pricingAttributes(),
         );
     }
 }

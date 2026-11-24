@@ -941,7 +941,7 @@ class TicketSettingsTest extends TestCase
 
         $this->assertTrue(Setting::precioFijoActivo());
         $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
-        $this->assertSame(5800, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
+        $this->assertSame(5800, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
     }
 
     public function test_la_grilla_muestra_el_hasta_calculado(): void
@@ -1174,7 +1174,7 @@ class TicketSettingsTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertTrue(Setting::precioFijoActivo());
-        $this->assertSame(5000, FixedTicketPrice::forPassenger(withChild: true, isRoundTrip: false));
+        $this->assertSame(5000, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
     }
 
     // ---------------------- Cobertura del día de hoy ----------------------

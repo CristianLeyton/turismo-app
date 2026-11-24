@@ -261,6 +261,15 @@
     @endphp
 
     @foreach (\App\Services\TicketPdfService::sheets($tickets) as $pair)
+        @php
+            /* La hoja de ida y vuelta junta los dos boletos vigentes de un
+               pasaje: además del precio de cada tramo se muestra el total. */
+            $isPassageSheet = $pair->count() === 2
+                && $pair->first()->sale_id === $pair->last()->sale_id
+                && $pair->first()->passenger_id === $pair->last()->passenger_id
+                && $pair->contains(fn ($leg) => $leg->isReturnLeg());
+            $passageTotal = $isPassageSheet ? $pair->sum(fn ($leg) => (float) $leg->price) : null;
+        @endphp
         <div class='sheet'>
 
             @foreach ($pair as $index => $ticket)
@@ -370,8 +379,8 @@
 
                                 <div class='section-title'>PAGO</div>
                                 <div class='box'>
-                                    <strong>Precio:</strong>
-                                    ${{ number_format($ticket->display_price, 2, ',', '.') }}<br>
+                                    {{-- En un ida y vuelta, el total del pasaje va en el mismo renglón. --}}
+                                    <strong>Precio boleto:</strong> ${{ number_format((float) $ticket->price, 2, ',', '.') }}@if ($passageTotal !== null) (Ida y vuelta: ${{ number_format($passageTotal, 2, ',', '.') }})@endif<br>
                                     <strong>Método de pago:</strong>
                                     {{ $ticket->payment_method ? \App\Models\PaymentMethod::label($ticket->payment_method) : 'No especificado' }}
                                 </div>

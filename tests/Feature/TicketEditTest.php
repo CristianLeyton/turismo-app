@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\Tickets\Pages\EditTicket;
+use App\Filament\Resources\Tickets\Pages\EditTicket\EditTicketForm;
 use App\Filament\Resources\Tickets\TicketResource;
 use App\Models\Bus;
 use App\Models\Clients;
@@ -648,32 +649,13 @@ class TicketEditTest extends TestCase
         ]);
     }
 
-    public function test_tramo_de_vuelta_no_expone_precio_ni_metodo(): void
+    /**
+     * Ida y vuelta del mismo pasajero en una venta, con el precio de cada tramo.
+     *
+     * @return array{0: Ticket, 1: Ticket}
+     */
+    protected function createRoundTrip(float $outboundPrice, float $returnPrice, ?string $returnMethod = null, ?string $mode = null): array
     {
-        $this->seller->givePermissionTo('tickets.edit');
-        $ticket = $this->createTicket();
-
-        $returnLeg = Ticket::create([
-            'sale_id' => $ticket->sale_id,
-            'passenger_id' => $ticket->passenger_id,
-            'price' => 0,
-            'payment_method' => $ticket->payment_method,
-            'is_round_trip' => true,
-            'is_return_leg' => true,
-            'origin_location_id' => $this->salta->id,
-            'destination_location_id' => $this->oran->id,
-        ]);
-
-        $this->assertTrue(EditTicket::isReturnLegWithSharedPrice($returnLeg));
-        $this->assertFalse(EditTicket::isReturnLegWithSharedPrice($ticket));
-    }
-
-    public function test_tramo_de_vuelta_muestra_el_precio_de_la_ida_sin_guardarlo(): void
-    {
-        $this->seller->givePermissionTo('tickets.edit');
-
-        // Venta de ida y vuelta del mismo pasajero: la ida lleva el precio y
-        // la vuelta queda en 0 (el precio "viaja" en el boleto de ida).
         $passenger = Passenger::create([
             'first_name' => 'Pedro',
             'last_name' => 'Gomez',
@@ -686,7 +668,8 @@ class TicketEditTest extends TestCase
         $ida = Ticket::create([
             'sale_id' => $sale->id,
             'passenger_id' => $passenger->id,
-            'price' => 15000,
+            'price' => $outboundPrice,
+            'price_mode' => $mode,
             'payment_method' => $this->method->code,
             'is_round_trip' => true,
             'is_return_leg' => false,
@@ -696,71 +679,326 @@ class TicketEditTest extends TestCase
         $vuelta = Ticket::create([
             'sale_id' => $sale->id,
             'passenger_id' => $passenger->id,
-            'price' => 0,
-            'payment_method' => $this->method->code,
+            'price' => $returnPrice,
+            'price_mode' => $mode,
+            'payment_method' => $returnMethod ?? $this->method->code,
             'is_round_trip' => true,
             'is_return_leg' => true,
             'origin_location_id' => $this->salta->id,
             'destination_location_id' => $this->oran->id,
         ]);
 
-        $this->assertTrue(EditTicket::isReturnLegWithSharedPrice($vuelta));
+        return [$ida, $vuelta];
+    }
+
+    public function test_el_pasaje_incluye_solo_los_boletos_vigentes_del_pasajero(): void
+    {
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+        $soloIda = $this->createTicket();
+
+        $this->assertSame([$ida->id, $vuelta->id], $vuelta->passageTickets()->modelKeys());
+        $this->assertSame([$soloIda->id], $soloIda->passageTickets()->modelKeys());
+
+        $ida->delete();
+
+        $this->assertSame([$vuelta->id], $vuelta->fresh()->passageTickets()->modelKeys());
+    }
+
+    public function test_la_edicion_muestra_el_precio_del_pasaje_desde_cualquier_tramo(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [, $vuelta] = $this->createRoundTrip(65000, 65000);
 
         $component = Livewire::actingAs($this->seller)
             ->test(EditTicket::class, ['record' => $vuelta->getKey()]);
 
-        // El campo muestra el precio real de la venta (el de la ida), no $0.
-        $this->assertEquals(15000, (float) $component->get('data.price'));
+        $this->assertEquals(130000, (float) $component->get('data.price'));
+    }
 
-        // Y ese valor no se guarda en la vuelta: sigue en 0 y sin auditoría.
-        $component->set('data.first_name', 'Cambiado')->call('save')->assertHasNoErrors();
+    public function test_editar_el_precio_desde_la_vuelta_lo_reparte_en_el_pasaje(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000, mode: Ticket::PRICE_MODE_MANUAL);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $vuelta->getKey()])
+            ->set('data.price', '140000')
+            ->set('data.edit_reason', 'Error de carga')
+            ->call('save')
+            ->assertHasNoErrors()
+            ->assertNotified('Boleto actualizado');
+
+        $this->assertSame(70000.0, (float) $ida->fresh()->price);
+        $this->assertSame(70000.0, (float) $vuelta->fresh()->price);
+        $this->assertEquals(140000, (float) $ida->sale->fresh()->total_amount);
+
+        // Cada boleto registra su propio cambio, con el motivo de la edición.
+        foreach ([$ida, $vuelta] as $ticket) {
+            $edit = TicketEdit::where('ticket_id', $ticket->id)->where('field', 'price')->sole();
+            $this->assertEquals(65000, (float) $edit->old_value);
+            $this->assertSame('70000', $edit->new_value);
+            $this->assertSame('Error de carga', $edit->reason);
+        }
+    }
+
+    public function test_la_notificacion_nombra_el_otro_boleto_que_cambio(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+
+        $component = Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->set('data.price', '140000')
+            ->call('save');
+
+        $component->assertNotified(
+            \Filament\Notifications\Notification::make()
+                ->title('Boleto actualizado')
+                ->body("Los cambios quedaron registrados en el historial del boleto. También se actualizó el boleto de vuelta N° {$vuelta->id}.")
+                ->success(),
+        );
+    }
+
+    public function test_con_el_otro_tramo_eliminado_cambia_solo_el_boleto_editado(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+        $ida->delete();
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $vuelta->getKey()])
+            ->set('data.price', '60000')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(60000.0, (float) $vuelta->fresh()->price);
+        $this->assertSame(65000.0, (float) Ticket::withTrashed()->find($ida->id)->price);
+    }
+
+    public function test_un_pasaje_viejo_sin_repartir_se_reparte_al_editar_el_precio(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(156000, 0);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->set('data.price', '150000')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(75000.0, (float) $ida->fresh()->price);
+        $this->assertSame(75000.0, (float) $vuelta->fresh()->price);
+    }
+
+    public function test_un_pasaje_viejo_sin_repartir_no_cambia_si_no_se_toca_el_precio(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(15000, 0);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $vuelta->getKey()])
+            ->set('data.first_name', 'Cambiado')
+            ->call('save')
+            ->assertHasNoErrors();
 
         $this->assertSame('Cambiado', $vuelta->fresh()->passenger->first_name);
-        $this->assertSame(0.0, (float) $vuelta->fresh()->price);
         $this->assertSame(15000.0, (float) $ida->fresh()->price);
-        $this->assertDatabaseMissing('ticket_edits', [
-            'ticket_id' => $vuelta->id,
-            'field' => 'price',
-        ]);
+        $this->assertSame(0.0, (float) $vuelta->fresh()->price);
+        $this->assertDatabaseMissing('ticket_edits', ['field' => 'price']);
+    }
+
+    public function test_cambiar_el_metodo_de_pago_lo_cambia_en_todo_el_pasaje(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+        $transferencia = PaymentMethod::create(['label' => 'Transferencia', 'is_active' => true]);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->set('data.payment_method', $transferencia->code)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame($transferencia->code, $ida->fresh()->payment_method);
+        $this->assertSame($transferencia->code, $vuelta->fresh()->payment_method);
+        $this->assertDatabaseHas('ticket_edits', ['ticket_id' => $vuelta->id, 'field' => 'payment_method', 'new_value' => $transferencia->code]);
+    }
+
+    public function test_un_pasaje_viejo_con_metodos_distintos_se_unifica_al_editar(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        $transferencia = PaymentMethod::create(['label' => 'Transferencia', 'is_active' => true]);
+        $efectivo = $this->method->code;
+        [$ida, $vuelta] = $this->createRoundTrip(156000, 0);
+        $ida->update(['payment_method' => $transferencia->code]);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $vuelta->getKey()])
+            ->assertSet('data.payment_method', $efectivo)
+            ->set('data.payment_method', $transferencia->code)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame($transferencia->code, $ida->fresh()->payment_method);
+        $this->assertSame($transferencia->code, $vuelta->fresh()->payment_method);
+        // La ida ya estaba en Transferencia: no registra un cambio que no hubo.
+        $this->assertDatabaseMissing('ticket_edits', ['ticket_id' => $ida->id, 'field' => 'payment_method']);
+    }
+
+    public function test_un_precio_nuevo_en_un_pasaje_viejo_con_metodos_distintos_no_mueve_dinero_de_metodo(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        $transferencia = PaymentMethod::create(['label' => 'Transferencia', 'is_active' => true]);
+        $efectivo = $this->method->code;
+        [$ida, $vuelta] = $this->createRoundTrip(100000, 0, returnMethod: $transferencia->code);
+
+        // Se edita desde la vuelta (en Transferencia) sin tocar el método.
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $vuelta->getKey()])
+            ->set('data.price', '120000')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(60000.0, (float) $ida->fresh()->price);
+        $this->assertSame(60000.0, (float) $vuelta->fresh()->price);
+        // El pasaje queda en el método del tramo que tenía el dinero.
+        $this->assertSame($efectivo, $ida->fresh()->payment_method);
+        $this->assertSame($efectivo, $vuelta->fresh()->payment_method);
+        $this->assertEquals(120000, Ticket::where('payment_method', $efectivo)->sum('price'));
+        $this->assertEquals(0, Ticket::where('payment_method', $transferencia->code)->sum('price'));
+        $this->assertDatabaseHas('ticket_edits', ['ticket_id' => $vuelta->id, 'field' => 'payment_method', 'old_value' => $transferencia->code, 'new_value' => $efectivo]);
+    }
+
+    public function test_boletos_del_pasajero_que_no_forman_un_pasaje_se_editan_solos(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(50000, 50000, mode: Ticket::PRICE_MODE_MANUAL);
+        // Dato irregular: una segunda vuelta del mismo pasajero en la venta.
+        $otraVuelta = $vuelta->replicate(['share_token', 'active_seat_guard']);
+        $otraVuelta->save();
+
+        foreach ([$ida, $vuelta, $otraVuelta] as $ticket) {
+            $this->assertSame([$ticket->id], $ticket->fresh()->passageTickets()->modelKeys());
+        }
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->assertSet('data.price', 50000.0)
+            ->set('data.price', '60000')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(60000.0, (float) $ida->fresh()->price);
+        $this->assertSame(50000.0, (float) $vuelta->fresh()->price);
+        $this->assertSame(50000.0, (float) $otraVuelta->fresh()->price);
+    }
+
+    public function test_dos_idas_del_pasajero_en_la_venta_no_forman_un_pasaje(): void
+    {
+        $primera = $this->createTicket();
+        $segunda = $primera->replicate(['share_token', 'active_seat_guard']);
+        $segunda->seat_id = null;
+        $segunda->save();
+
+        $this->assertSame([$primera->id], $primera->passageTickets()->modelKeys());
+        $this->assertSame([$segunda->id], $segunda->passageTickets()->modelKeys());
+    }
+
+    public function test_el_aviso_de_pasaje_nombra_el_otro_boleto(): void
+    {
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+        $soloIda = $this->createTicket();
+
+        $this->assertSame(
+            "Se aplica a todo el pasaje: también cambia en el boleto de vuelta N° {$vuelta->id}.",
+            EditTicketForm::passageNotice($this->editPage($ida)),
+        );
+        $this->assertSame(
+            "Se aplica a todo el pasaje: también cambia en el boleto de ida N° {$ida->id}.",
+            EditTicketForm::passageNotice($this->editPage($vuelta)),
+        );
+        $this->assertNull(EditTicketForm::passageNotice($this->editPage($soloIda)));
+    }
+
+    public function test_el_aviso_de_pasaje_se_ve_en_la_edicion(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(65000, 65000);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->assertSee("también cambia en el boleto de vuelta N° {$vuelta->id}.");
+    }
+
+    public function test_cambiar_el_precio_a_mano_deja_el_pasaje_en_modo_manual(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(78000, 78000, mode: Ticket::PRICE_MODE_FIXED);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->set('data.price', '140000')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $ida->fresh()->price_mode);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $vuelta->fresh()->price_mode);
+    }
+
+    public function test_guardar_el_mismo_precio_no_cambia_el_modo(): void
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+        [$ida, $vuelta] = $this->createRoundTrip(78000, 78000, mode: Ticket::PRICE_MODE_FIXED);
+
+        Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ida->getKey()])
+            ->set('data.price', '156000')
+            ->set('data.phone_number', '3875559999')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(Ticket::PRICE_MODE_FIXED, $ida->fresh()->price_mode);
+        $this->assertSame(Ticket::PRICE_MODE_FIXED, $vuelta->fresh()->price_mode);
+    }
+
+    public function test_ver_boleto_de_una_vuelta_muestra_su_propio_precio(): void
+    {
+        [, $vuelta] = $this->createRoundTrip(78000, 78000);
+
+        $this->actingAs($this->seller)
+            ->get(TicketResource::getUrl('view', ['record' => $vuelta]))
+            ->assertSuccessful()
+            ->assertSee('78.000')
+            ->assertSeeText('Ida y vuelta: $156.000')
+            ->assertDontSee('Precio del boleto de ida');
+    }
+
+    public function test_ver_boleto_solo_ida_no_muestra_total_de_ida_y_vuelta(): void
+    {
+        $ticket = $this->createTicket();
+
+        $this->actingAs($this->seller)
+            ->get(TicketResource::getUrl('view', ['record' => $ticket]))
+            ->assertSuccessful()
+            ->assertDontSeeText('Ida y vuelta: $');
+    }
+
+    public function test_ver_boleto_con_el_otro_tramo_eliminado_no_muestra_total(): void
+    {
+        [$ida, $vuelta] = $this->createRoundTrip(78000, 78000);
+        $ida->delete();
+
+        $this->actingAs($this->seller)
+            ->get(TicketResource::getUrl('view', ['record' => $vuelta]))
+            ->assertSuccessful()
+            ->assertSee('78.000')
+            ->assertDontSeeText('Ida y vuelta: $');
     }
 
     public function test_la_ida_a_precio_0_permite_editar_el_precio(): void
     {
         $this->seller->givePermissionTo('tickets.edit');
-
-        $passenger = Passenger::create([
-            'first_name' => 'Pedro',
-            'last_name' => 'Gomez',
-            'dni' => '30000111',
-            'phone_number' => '3875550001',
-            'passenger_type' => 'adult',
-        ]);
-        $sale = Sale::create(['user_id' => $this->seller->id, 'sale_date' => now()]);
-
-        // Venta mixta de cortesía: ida sin viaje de vuelta y a precio 0.
-        $ida = Ticket::create([
-            'sale_id' => $sale->id,
-            'passenger_id' => $passenger->id,
-            'price' => 0,
-            'payment_method' => $this->method->code,
-            'is_round_trip' => true,
-            'is_return_leg' => false,
-            'origin_location_id' => $this->oran->id,
-            'destination_location_id' => $this->salta->id,
-        ]);
-        $vuelta = Ticket::create([
-            'sale_id' => $sale->id,
-            'passenger_id' => $passenger->id,
-            'price' => 0,
-            'payment_method' => $this->method->code,
-            'is_round_trip' => true,
-            'is_return_leg' => true,
-            'origin_location_id' => $this->salta->id,
-            'destination_location_id' => $this->oran->id,
-        ]);
-
-        $this->assertFalse(EditTicket::isReturnLegWithSharedPrice($ida));
-        $this->assertTrue(EditTicket::isReturnLegWithSharedPrice($vuelta));
+        [$ida, $vuelta] = $this->createRoundTrip(0, 0);
 
         Livewire::actingAs($this->seller)
             ->test(EditTicket::class, ['record' => $ida->getKey()])
@@ -768,8 +1006,18 @@ class TicketEditTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertSame(8000.0, (float) $ida->fresh()->price);
-        $this->assertSame(0.0, (float) $vuelta->fresh()->price);
+        $this->assertSame(4000.0, (float) $ida->fresh()->price);
+        $this->assertSame(4000.0, (float) $vuelta->fresh()->price);
+    }
+
+    /** Página de edición montada para leer avisos que dependen del boleto. */
+    private function editPage(Ticket $ticket): EditTicket
+    {
+        $this->seller->givePermissionTo('tickets.edit');
+
+        return Livewire::actingAs($this->seller)
+            ->test(EditTicket::class, ['record' => $ticket->getKey()])
+            ->instance();
     }
 
     // ------------------------------------------------------------------

@@ -1102,6 +1102,33 @@ class ClientPanelTicketsTest extends TestCase
             ->assertSeeText('Vuelta de N°'.$f['outbound']->id);
     }
 
+    public function test_la_vuelta_muestra_su_propio_precio(): void
+    {
+        $f = $this->createRoundTripFailing();
+        $f['outbound']->update(['price' => 10000]);
+        $f['return']->update(['price' => 10000]);
+
+        $this->identify($f['client']->dni);
+
+        Livewire::test(MyTickets::class)
+            ->assertTableColumnStateSet('price', '$10.000,00', $f['return'])
+            ->assertTableColumnStateSet('price', '$10.000,00', $f['outbound'])
+            ->assertSeeText('Pasaje ida y vuelta: $20.000,00');
+    }
+
+    public function test_con_la_ida_eliminada_la_vuelta_no_muestra_total_de_pasaje(): void
+    {
+        $f = $this->createRoundTripFailing();
+        $f['return']->update(['price' => 10000]);
+        $f['outbound']->delete();
+
+        $this->identify($f['client']->dni);
+
+        Livewire::test(MyTickets::class)
+            ->assertTableColumnStateSet('price', '$10.000,00', $f['return'])
+            ->assertDontSeeText('Pasaje ida y vuelta');
+    }
+
     public function test_bajo_el_precio_de_la_vuelta_no_hay_aclaracion(): void
     {
         $f = $this->createRoundTripFailing();

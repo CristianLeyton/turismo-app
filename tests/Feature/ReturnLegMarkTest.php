@@ -79,7 +79,7 @@ class ReturnLegMarkTest extends TestCase
 
         $this->assertTrue($ida->fresh()->isPartOfRoundTrip());
         $this->assertFalse($ida->fresh()->isReturnLeg());
-        $this->assertEquals(15000.0, $ida->fresh()->display_price);
+        $this->assertEquals(15000.0, (float) $ida->fresh()->price);
     }
 
     public function test_ida_a_precio_0_muestra_su_propio_precio(): void
@@ -93,10 +93,10 @@ class ReturnLegMarkTest extends TestCase
         ]);
 
         $this->assertTrue($ida->fresh()->isPartOfRoundTrip());
-        $this->assertEquals(0.0, $ida->fresh()->display_price);
+        $this->assertEquals(0.0, (float) $ida->fresh()->price);
     }
 
-    public function test_la_vuelta_muestra_el_precio_de_su_ida(): void
+    public function test_la_vuelta_pendiente_vieja_conserva_su_precio_propio(): void
     {
         $this->createRoundTripTicket(['price' => 15000, 'is_return_leg' => false]);
         $vuelta = $this->createRoundTripTicket([
@@ -107,7 +107,7 @@ class ReturnLegMarkTest extends TestCase
         ]);
 
         $this->assertTrue($vuelta->fresh()->isPartOfRoundTrip());
-        $this->assertEquals(15000.0, $vuelta->fresh()->display_price);
+        $this->assertEquals(0.0, (float) $vuelta->fresh()->price);
     }
 
     public function test_solo_ida_no_es_parte_de_ida_y_vuelta(): void

@@ -203,8 +203,8 @@ class MyTickets extends BaseDashboard implements HasTable
                     ->color('warning'),
 
                 // Identidad clara del tramo: "Ida" para la ida del diferido y
-                // "Vuelta de N°X" para la vuelta, con el N° del boleto de ida
-                // que lleva el precio. Un boleto sólo de ida (sin diferido)
+                // "Vuelta de N°X" para la vuelta, con el N° de su boleto de
+                // ida. Un boleto sólo de ida (sin diferido)
                 // muestra la etiqueta neutra "Solo ida".
                 TextColumn::make('tipo')
                     ->badge()
@@ -250,9 +250,16 @@ class MyTickets extends BaseDashboard implements HasTable
 
                 TextColumn::make('price')
                     ->label('Precio')
-                    ->state(fn (Ticket $record) => $record->isReturnLeg()
-                        ? '—'
-                        : '$'.number_format((float) $record->price, 2, ',', '.'))
+                    // Cada boleto tiene su precio, también la vuelta. En un ida y
+                    // vuelta vigente se agrega el total de lo que pagó el pasajero.
+                    ->state(fn (Ticket $record) => '$'.number_format((float) $record->price, 2, ',', '.'))
+                    ->description(function (Ticket $record): ?string {
+                        $passage = $record->passageTickets();
+
+                        return $passage->count() > 1
+                            ? 'Pasaje ida y vuelta: $'.number_format($passage->sum(fn (Ticket $leg): float => (float) $leg->price), 2, ',', '.')
+                            : null;
+                    })
                     // Mobile: no hay espacio para las tintas del importe.
                     ->visibleFrom('sm'),
             ])

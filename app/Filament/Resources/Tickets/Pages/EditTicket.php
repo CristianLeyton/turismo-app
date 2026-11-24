@@ -87,7 +87,6 @@ class EditTicket extends ResourcePage
     {
         $passenger = $ticket->passenger;
         $child = $passenger?->children->first();
-        $isReturnLegWithSharedPrice = self::isReturnLegWithSharedPrice($ticket);
 
         return [
             'last_name' => $passenger?->last_name,
@@ -105,13 +104,9 @@ class EditTicket extends ResourcePage
                 'pet_names' => $ticket->pet_names,
                 'pet_count' => $ticket->pet_count,
             ] : null,
-            // Tramo de vuelta con precio compartido: el campo de precio se
-            // muestra deshabilitado con el precio real (el de la ida, que es
-            // `display_price`) para que no parezca que el boleto vale $0.
-            // No se guarda: el campo está dehydrated(false) en ese caso.
-            'price' => $isReturnLegWithSharedPrice
-                ? (float) $ticket->display_price
-                : $ticket->price,
+            // El precio se edita por pasaje: se muestra la suma de sus boletos
+            // vigentes y al guardar se reparte entre ellos.
+            'price' => self::passagePrice($ticket),
             'payment_method' => $ticket->payment_method,
             'observation' => $ticket->observation,
             'edit_reason' => null,
@@ -279,27 +274,25 @@ class EditTicket extends ResourcePage
             }
         }
 
-        // Precio fijo: el seguro del menor ajusta el precio de la ida.
+        // Precio fijo: el seguro del menor ajusta el precio de este boleto.
         $adjustment = $this->fixedPriceAdjustment($ticket, (bool) ($data['travels_with_child'] ?? false));
         if (is_array($adjustment)) {
-            $label = $adjustment['ticket']->is($ticket) ? 'Precio' : 'Precio del boleto de ida';
-            $details[] = $label.': $'.number_format($adjustment['old'], 0, ',', '.').' → $'.number_format($adjustment['new'], 0, ',', '.');
+            $suffix = $adjustment['ticket']->is($ticket) ? '' : ' del boleto '.self::legName($adjustment['ticket']).' N° '.$adjustment['ticket']->id;
+            $details[] = "Precio{$suffix}: $".number_format($adjustment['old'], 0, ',', '.').' → $'.number_format($adjustment['new'], 0, ',', '.');
         }
 
-        // Venta (no en tramo de vuelta con precio compartido)
-        if (! self::isReturnLegWithSharedPrice($ticket)) {
-            $old = (float) $ticket->price;
-            $new = self::isPriceLockedByFixedPrice($ticket) ? $old : (float) ($data['price'] ?? $old);
-            if ($old !== $new) {
-                $details[] = 'Precio: $'.number_format($old, 0, ',', '.').' → $'.number_format($new, 0, ',', '.');
+        // Precio y método de pago del pasaje: una línea por boleto que cambia.
+        foreach ($this->passageEconomicChanges($ticket, $data)['tickets'] as $change) {
+            $suffix = $change['ticket']->is($ticket) ? '' : ' del boleto '.self::legName($change['ticket']).' N° '.$change['ticket']->id;
+
+            if (isset($change['price'])) {
+                [$old, $new] = $change['price'];
+                $details[] = "Precio{$suffix}: $".number_format($old, 0, ',', '.').' → $'.number_format($new, 0, ',', '.');
             }
 
-            $pmOld = (string) $ticket->payment_method;
-            $pmNew = (string) ($data['payment_method'] ?? $pmOld);
-            if ($pmOld !== $pmNew) {
-                $pmOldLabel = \App\Models\PaymentMethod::label($pmOld);
-                $pmNewLabel = \App\Models\PaymentMethod::label($pmNew);
-                $details[] = "Método de pago: \"$pmOldLabel\" → \"$pmNewLabel\"";
+            if (isset($change['payment_method'])) {
+                [$old, $new] = $change['payment_method'];
+                $details[] = "Método de pago{$suffix}: \"".\App\Models\PaymentMethod::label($old).'" → "'.\App\Models\PaymentMethod::label($new).'"';
             }
         }
 
@@ -318,18 +311,17 @@ class EditTicket extends ResourcePage
 
     /**
      * Ajuste del seguro del menor con el precio fijo prendido: un seguro por
-     * tramo, sumado o restado siempre en el boleto de ida del pasajero (la
-     * vuelta vale 0). Se compara con la marca del propio boleto, que es la
-     * que dice si ese tramo viaja con menor. El monto depende de cómo se
-     * vendió la ida: el seguro guardado en ella, ninguno si fue a mano, o el
-     * de la grilla si se vendió antes de registrar el modo.
+     * tramo, sumado o restado en el propio boleto editado (cada boleto tiene
+     * su precio; el otro tramo no cambia). Se compara con la marca del boleto,
+     * que es la que dice si ese tramo viaja con menor. El monto depende de
+     * cómo se vendió el pasaje: el seguro registrado, ninguno si fue a mano,
+     * o el de la grilla si se vendió antes de registrar el modo.
      *
-     * Devuelve null si no hay nada que ajustar y false si es una vuelta sin
-     * boleto de ida vigente donde cargar el seguro.
+     * Devuelve null si no hay nada que ajustar.
      *
-     * @return array{ticket: Ticket, old: float, new: float, from_return_leg: bool}|false|null
+     * @return array{ticket: Ticket, old: float, new: float}|null
      */
-    protected function fixedPriceAdjustment(Ticket $ticket, bool $childFlagNew): array|false|null
+    protected function fixedPriceAdjustment(Ticket $ticket, bool $childFlagNew): ?array
     {
         if (! FixedTicketPrice::isActive()) {
             return null;
@@ -341,19 +333,15 @@ class EditTicket extends ResourcePage
             return null;
         }
 
-        $fromReturnLeg = $ticket->isReturnLeg();
-        $target = $ticket->pricedLeg();
+        // Vendido a mano, el precio lo maneja una persona. Sin modo (vendido
+        // antes de registrarlo), el seguro sale del período vigente cuando se
+        // vendió. En un pasaje viejo sin repartir, la vuelta toma el modo y el
+        // seguro de su ida.
+        $source = $ticket->pricingSource();
 
-        if (! $target instanceof Ticket) {
-            return false;
-        }
-
-        // El modo y el seguro se leen siempre de la ida. Vendida a mano, el
-        // precio lo maneja una persona. Sin modo (vendida antes de registrarlo),
-        // el seguro sale del período vigente cuando se vendió.
-        $delta = match ($target->price_mode) {
+        $delta = match ($source?->price_mode) {
             Ticket::PRICE_MODE_MANUAL => 0,
-            Ticket::PRICE_MODE_FIXED => ($childFlagNew ? 1 : -1) * (int) $target->child_insurance,
+            Ticket::PRICE_MODE_FIXED => ($childFlagNew ? 1 : -1) * (int) $source->child_insurance,
             default => FixedTicketPrice::insuranceDelta(
                 $childFlagOld,
                 $childFlagNew,
@@ -365,14 +353,102 @@ class EditTicket extends ResourcePage
             return null;
         }
 
+        $target = self::insuranceTarget($ticket, $delta);
         $old = (float) $target->price;
 
         return [
             'ticket' => $target,
             'old' => $old,
             'new' => max(0, $old + $delta),
-            'from_return_leg' => $fromReturnLeg,
         ];
+    }
+
+    /**
+     * Boleto que absorbe el seguro del menor: el propio boleto editado, salvo
+     * que al quitar el menor su precio no alcance para descontarlo. Pasa con
+     * la vuelta de un pasaje viejo sin repartir (vuelta en $0 y el seguro
+     * cobrado dentro de la ida): ahí se descuenta de la ida, porque si no el
+     * precio no bajaría y el pasaje quedaría cobrando un seguro que ya no va.
+     */
+    private static function insuranceTarget(Ticket $ticket, int $delta): Ticket
+    {
+        if ((float) $ticket->price + $delta >= 0) {
+            return $ticket;
+        }
+
+        $other = $ticket->passageTickets()->first(fn (Ticket $leg): bool => ! $leg->is($ticket));
+
+        return $other !== null && (float) $other->price + $delta >= 0 ? $other : $ticket;
+    }
+
+    /** Precio del pasaje del boleto: la suma de sus boletos vigentes. */
+    public static function passagePrice(Ticket $ticket): float
+    {
+        return (float) $ticket->passageTickets()->sum(fn (Ticket $leg): float => (float) $leg->price);
+    }
+
+    /** "de ida" o "de vuelta", para nombrar un boleto del pasaje. */
+    private static function legName(Ticket $ticket): string
+    {
+        return $ticket->isReturnLeg() ? 'de vuelta' : 'de ida';
+    }
+
+    /**
+     * Cambios de precio y método de pago que la edición aplica a cada boleto
+     * vigente del pasaje. El precio cargado es el del pasaje: si cambió, se
+     * reparte entre sus boletos con la regla única y el pasaje pasa a "manual".
+     * Un método de pago nuevo se aplica a todos los boletos que no lo tengan.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{price_changed: bool, tickets: list<array{ticket: Ticket, price?: array{0: float, 1: float}, payment_method?: array{0: ?string, 1: string}}>}
+     */
+    protected function passageEconomicChanges(Ticket $ticket, array $data): array
+    {
+        $passage = $ticket->passageTickets()->values();
+
+        // Con precio fijo el precio no se edita a mano, aunque el pedido lo traiga.
+        $passagePriceNew = self::isPriceLockedByFixedPrice($ticket) || ! is_numeric($data['price'] ?? null)
+            ? null
+            : (float) $data['price'];
+
+        $priceChanged = $passagePriceNew !== null
+            && (int) round($passagePriceNew * 100) !== (int) round(self::passagePrice($ticket) * 100);
+
+        $legPrices = $priceChanged ? FixedTicketPrice::split($passagePriceNew, $passage->count()) : [];
+
+        $paymentNew = filled($data['payment_method'] ?? null) ? (string) $data['payment_method'] : null;
+        $paymentChosen = $paymentNew !== null && (string) $ticket->payment_method !== $paymentNew;
+        $mixedMethods = $passage->map(fn (Ticket $leg): string => (string) $leg->payment_method)->unique()->count() > 1;
+
+        // Un precio nuevo se reparte entre los tramos: si tenían métodos
+        // distintos (pasajes viejos), parte del dinero cambiaría de método en
+        // Ventas. Todo el pasaje queda con un solo método: el elegido o, si no
+        // se tocó, el del tramo que tenía el dinero.
+        $paymentTarget = match (true) {
+            $paymentChosen => $paymentNew,
+            $priceChanged && $mixedMethods => $passage->sortByDesc(fn (Ticket $leg): float => (float) $leg->price)->first()->payment_method,
+            default => null,
+        };
+
+        $tickets = [];
+
+        foreach ($passage as $index => $leg) {
+            $change = ['ticket' => $leg];
+
+            if ($priceChanged && (int) round((float) $leg->price * 100) !== (int) round($legPrices[$index] * 100)) {
+                $change['price'] = [(float) $leg->price, $legPrices[$index]];
+            }
+
+            if (filled($paymentTarget) && (string) $leg->payment_method !== (string) $paymentTarget) {
+                $change['payment_method'] = [$leg->payment_method, (string) $paymentTarget];
+            }
+
+            if (count($change) > 1) {
+                $tickets[] = $change;
+            }
+        }
+
+        return ['price_changed' => $priceChanged, 'tickets' => $tickets];
     }
 
     /**
@@ -383,16 +459,6 @@ class EditTicket extends ResourcePage
     public static function isPriceLockedByFixedPrice(Ticket $ticket): bool
     {
         return FixedTicketPrice::isActive() && ! $ticket->isPricedManually();
-    }
-
-    /**
-     * ¿El tramo de vuelta comparte el precio con el boleto de ida?
-     * En las ventas de ida y vuelta el precio viaja en el boleto de ida y la
-     * vuelta queda en 0: mostrarlo/editarlo acá duplicaría el dato.
-     */
-    public static function isReturnLegWithSharedPrice(Ticket $ticket): bool
-    {
-        return $ticket->isReturnLeg();
     }
 
     /**
@@ -461,7 +527,6 @@ class EditTicket extends ResourcePage
         $reason = trim((string) ($data['edit_reason'] ?? '')) ?: null;
         $passenger = $ticket->passenger;
         $child = $passenger?->children->first();
-        $isReturnLegWithSharedPrice = self::isReturnLegWithSharedPrice($ticket);
 
         // 0. Defensa server-side: el pasajero (titular y menor) no puede ser
         // un cliente baneado (can_buy = false). Espeja la regla del form DNI.
@@ -556,20 +621,20 @@ class EditTicket extends ResourcePage
             $changes[] = ['travels_with_pets', $petFlagOld ? 'Sí' : 'No', $petFlagNew ? 'Sí' : 'No'];
         }
 
-        // ---- 4. Datos económicos (no en tramos de vuelta con precio compartido) ----
-        if (! $isReturnLegWithSharedPrice) {
-            // Con precio fijo el precio no se edita a mano, aunque el pedido lo traiga.
-            $priceNew = self::isPriceLockedByFixedPrice($ticket) ? null : ($data['price'] ?? null);
+        // ---- 4. Datos económicos del pasaje ----
+        // Los cambios de este boleto van en $changes (mismo orden de siempre
+        // en el historial); los de su otro tramo se guardan aparte, cada uno
+        // en el historial de su boleto.
+        $economic = $this->passageEconomicChanges($ticket, $data);
+        $ownEconomic = collect($economic['tickets'])->first(fn (array $change): bool => $change['ticket']->is($ticket)) ?? [];
+        $siblingEconomic = array_values(array_filter($economic['tickets'], fn (array $change): bool => ! $change['ticket']->is($ticket)));
 
-            if ($priceNew !== null && (float) $priceNew !== (float) $ticket->price) {
-                $changes[] = ['price', $ticket->price, $priceNew];
-            }
+        if (isset($ownEconomic['price'])) {
+            $changes[] = ['price', $ticket->price, self::plainAmount($ownEconomic['price'][1])];
+        }
 
-            $paymentNew = $data['payment_method'] ?? null;
-
-            if (filled($paymentNew) && (string) $ticket->payment_method !== (string) $paymentNew) {
-                $changes[] = ['payment_method', $ticket->payment_method, $paymentNew];
-            }
+        if (isset($ownEconomic['payment_method'])) {
+            $changes[] = ['payment_method', $ticket->payment_method, $ownEconomic['payment_method'][1]];
         }
 
         // ---- 5. Observación interna (solo de este boleto) ----
@@ -595,16 +660,7 @@ class EditTicket extends ResourcePage
 
         $priceAdjustment = $this->fixedPriceAdjustment($ticket, $childFlagNew);
 
-        if ($priceAdjustment === false) {
-            $this->notifyProblem(
-                'No se puede guardar la edición',
-                'No se encontró el boleto de ida de este pasajero para ajustar el seguro del menor. No se guardó ningún cambio.',
-            );
-
-            return false;
-        }
-
-        if ($changes === []) {
+        if ($changes === [] && $siblingEconomic === []) {
             Notification::make()
                 ->title('No hay cambios para guardar')
                 ->body('Modificá al menos un campo o cancelá la edición.')
@@ -625,12 +681,21 @@ class EditTicket extends ResourcePage
         ])->filter(fn ($dni) => filled($dni))->values()->all();
 
         try {
-            DB::transaction(function () use ($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $isReturnLegWithSharedPrice, $data, $reason, $newDnis, $priceAdjustment) {
+            DB::transaction(function () use ($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $ownEconomic, $siblingEconomic, $economic, $data, $reason, $newDnis, $priceAdjustment) {
                 if ($newDnis !== [] && $passenger) {
                     $this->assertNewDnisNotOnPassengerTrips($passenger, $newDnis);
                 }
 
-                $this->applyChanges($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $isReturnLegWithSharedPrice, $data, $reason);
+                $this->applyChanges($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $ownEconomic, $data, $reason);
+                $this->applySiblingChanges($siblingEconomic, $reason);
+
+                // Un precio puesto a mano deja todo el pasaje en "manual": ya no
+                // lo calcula el precio fijo aunque se vuelva a prender.
+                if ($economic['price_changed']) {
+                    Ticket::query()
+                        ->whereKey($ticket->passageTickets()->modelKeys())
+                        ->update(['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+                }
 
                 if (is_array($priceAdjustment)) {
                     $this->applyFixedPriceAdjustment($priceAdjustment, $reason);
@@ -638,7 +703,7 @@ class EditTicket extends ResourcePage
 
                 // El total de la venta es la suma de sus boletos: se recalcula
                 // si la edición cambió algún precio (a mano o por el seguro).
-                if (is_array($priceAdjustment) || collect($changes)->contains(fn (array $change): bool => $change[0] === 'price')) {
+                if (is_array($priceAdjustment) || $economic['price_changed']) {
                     $ticket->sale?->recalculateTotal();
                 }
             });
@@ -648,9 +713,18 @@ class EditTicket extends ResourcePage
             return false;
         }
 
+        $alsoChanged = collect($siblingEconomic)
+            ->pluck('ticket')
+            ->when(is_array($priceAdjustment) && ! $priceAdjustment['ticket']->is($ticket), fn ($others) => $others->push($priceAdjustment['ticket']))
+            ->unique(fn (Ticket $other): int => $other->id)
+            ->map(fn (Ticket $other): string => 'el boleto '.self::legName($other).' N° '.$other->id)
+            ->implode(' y ');
+
         Notification::make()
             ->title('Boleto actualizado')
-            ->body('Los cambios quedaron registrados en el historial del boleto.')
+            ->body($alsoChanged === ''
+                ? 'Los cambios quedaron registrados en el historial del boleto.'
+                : "Los cambios quedaron registrados en el historial del boleto. También se actualizó {$alsoChanged}.")
             ->success()
             ->send();
 
@@ -697,9 +771,10 @@ class EditTicket extends ResourcePage
      * @param  array<string, string>  $passengerChanges
      * @param  array<string, mixed>  $childData
      * @param  array<string, mixed>  $petData
+     * @param  array{price?: array{0: float, 1: float}, payment_method?: array{0: ?string, 1: string}}  $ownEconomic  Precio y método nuevos de este boleto.
      * @param  array<string, mixed>  $data
      */
-    private function applyChanges(Ticket $ticket, ?Passenger $passenger, array $changes, array $passengerChanges, ?Passenger $child, bool $childFlagNew, array $childData, bool $petFlagNew, array $petData, bool $isReturnLegWithSharedPrice, array $data, ?string $reason): void
+    private function applyChanges(Ticket $ticket, ?Passenger $passenger, array $changes, array $passengerChanges, ?Passenger $child, bool $childFlagNew, array $childData, bool $petFlagNew, array $petData, array $ownEconomic, array $data, ?string $reason): void
     {
         // Pasajero titular.
         if ($passengerChanges !== []) {
@@ -733,13 +808,11 @@ class EditTicket extends ResourcePage
         $ticket->pet_names = $petFlagNew ? trim((string) ($petData['pet_names'] ?? '')) ?: null : null;
         $ticket->pet_count = $petFlagNew ? (filled($petData['pet_count'] ?? null) ? (int) $petData['pet_count'] : null) : null;
 
-        if (! $isReturnLegWithSharedPrice) {
-            if (filled($data['payment_method'] ?? null)) {
-                $ticket->payment_method = $data['payment_method'];
-            }
-            if (filled($data['price'] ?? null)) {
-                $ticket->price = $data['price'];
-            }
+        if (isset($ownEconomic['payment_method'])) {
+            $ticket->payment_method = $ownEconomic['payment_method'][1];
+        }
+        if (isset($ownEconomic['price'])) {
+            $ticket->price = $ownEconomic['price'][1];
         }
         if (Setting::observacionesActivas()) {
             $ticket->observation = $data['observation'] ?? null;
@@ -761,22 +834,62 @@ class EditTicket extends ResourcePage
     }
 
     /**
-     * Carga el ajuste del seguro en el boleto de ida y lo deja en su
-     * historial; si el menor se cambió desde la vuelta, el motivo lo aclara.
+     * Guarda en el otro tramo del pasaje el precio y el método de pago que le
+     * tocaron, cada cambio en el historial de ese boleto.
      *
-     * @param  array{ticket: Ticket, old: float, new: float, from_return_leg: bool}  $adjustment
+     * @param  list<array{ticket: Ticket, price?: array{0: float, 1: float}, payment_method?: array{0: ?string, 1: string}}>  $siblingChanges
+     */
+    private function applySiblingChanges(array $siblingChanges, ?string $reason): void
+    {
+        foreach ($siblingChanges as $change) {
+            $sibling = $change['ticket']->fresh();
+            $entries = [];
+
+            if (isset($change['price'])) {
+                $entries[] = ['price', $sibling->price, self::plainAmount($change['price'][1])];
+                $sibling->price = $change['price'][1];
+            }
+
+            if (isset($change['payment_method'])) {
+                $entries[] = ['payment_method', $sibling->payment_method, $change['payment_method'][1]];
+                $sibling->payment_method = $change['payment_method'][1];
+            }
+
+            $sibling->save();
+
+            foreach ($entries as [$field, $old, $new]) {
+                TicketEdit::create([
+                    'ticket_id' => $sibling->id,
+                    'field' => $field,
+                    'field_label' => EditTicketForm::fieldLabel($field),
+                    'old_value' => $old === null ? null : (string) $old,
+                    'new_value' => (string) $new,
+                    'reason' => $reason,
+                    'user_id' => Auth::id(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Monto como lo guardaba el historial hasta ahora: sin ".0" si es entero
+     * ("12500"), con centavos si los tiene ("7500.5").
+     */
+    private static function plainAmount(float $amount): string
+    {
+        return fmod($amount, 1.0) === 0.0 ? (string) (int) $amount : (string) $amount;
+    }
+
+    /**
+     * Carga el ajuste del seguro en el boleto editado y lo deja en su historial.
+     *
+     * @param  array{ticket: Ticket, old: float, new: float}  $adjustment
      */
     private function applyFixedPriceAdjustment(array $adjustment, ?string $reason): void
     {
         $target = $adjustment['ticket']->fresh();
         $target->price = $adjustment['new'];
         $target->save();
-
-        if ($adjustment['from_return_leg']) {
-            $reason = $reason === null
-                ? 'Menor modificado en la vuelta'
-                : "{$reason} (menor modificado en la vuelta)";
-        }
 
         TicketEdit::create([
             'ticket_id' => $target->id,

@@ -178,15 +178,11 @@
                 </div>
                 <div class="mt-2 text-sm text-gray-600 dark:text-gray-400">
                     <span class="font-semibold text-primary-600 dark:text-primary-400">
-                        ${{ number_format((float) ($record?->display_price ?? 0), 0, ',', '.') }}
+                        ${{ number_format((float) ($record?->price ?? 0), 0, ',', '.') }}
                     </span>
                     <span class="mx-1">•</span>
                     {{ \App\Models\PaymentMethod::label($record?->payment_method) ?? '—' }}
                 </div>
-                {{-- En la vuelta el precio es el de la ida: sin esto parece que cada tramo cuesta eso. --}}
-                @if ($record?->isReturnLeg())
-                    <div class="text-xs text-gray-500 dark:text-gray-400">Precio del boleto de ida</div>
-                @endif
             </div>
         </div>
     </div>

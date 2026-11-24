@@ -966,7 +966,7 @@ class TicketAuditResourceTest extends TestCase
         $this->assertStringContainsString('Salida actual:</strong> <span class="font-semibold text-amber-600 dark:text-amber-400">Fecha y horario a confirmar</span>', $html);
     }
 
-    public function test_el_modal_de_un_tramo_de_vuelta_aclara_que_el_precio_es_el_de_la_ida(): void
+    public function test_el_modal_de_un_tramo_de_vuelta_muestra_su_propio_precio(): void
     {
         $this->actingAs($this->admin);
 
@@ -976,7 +976,7 @@ class TicketAuditResourceTest extends TestCase
         $vuelta = $ida->replicate(['share_token', 'active_seat_guard']);
         $vuelta->fill([
             'is_return_leg' => true,
-            'price' => 0,
+            'price' => 7500,
             'origin_location_id' => $ida->destination_location_id,
             'destination_location_id' => $ida->origin_location_id,
             'trip_id' => null,
@@ -986,10 +986,9 @@ class TicketAuditResourceTest extends TestCase
 
         $html = $this->mountedViewHtml($vuelta);
 
-        $this->assertStringContainsString('$15.000', $html);
-        $this->assertStringContainsString('Precio del boleto de ida', $html);
-
-        $this->assertStringNotContainsString('Precio del boleto de ida', $this->mountedViewHtml(tap($ida, fn (Ticket $t) => $this->editTicket($t))));
+        $this->assertStringContainsString('$7.500', $html);
+        $this->assertStringNotContainsString('$15.000', $html);
+        $this->assertStringNotContainsString('Precio del boleto de ida', $html);
     }
 
     public function test_la_tabla_es_compacta_sin_columnas_de_detalle(): void

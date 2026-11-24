@@ -2239,6 +2239,14 @@ class TicketForm
                                         TextEntry::make('fixed_price_preview')
                                             ->label('Precio')
                                             ->state(fn (Get $get): ?string => self::fixedPriceLabel($get))
+                                            ->helperText(fn (Get $get): ?string => self::legBreakdown(
+                                                FixedTicketPrice::fromSnapshot(
+                                                    $get('../../fixed_price_snapshot'),
+                                                    (bool) $get('travels_with_child'),
+                                                    (bool) $get('../../is_round_trip'),
+                                                ),
+                                                (bool) $get('../../is_round_trip'),
+                                            ))
                                             ->color('primary')
                                             ->size(TextSize::Large)
                                             ->weight(FontWeight::SemiBold)
@@ -2247,6 +2255,12 @@ class TicketForm
                                             ->label('Precio')
                                             ->prefix('$')
                                             ->visible(fn (Get $get): bool => ! FixedTicketPrice::snapshotIsActive($get('../../fixed_price_snapshot')))
+                                            // En ida y vuelta se carga el pasaje y se reparte entre los dos boletos.
+                                            ->live(onBlur: true)
+                                            ->helperText(fn (Get $get): ?string => self::legBreakdown(
+                                                is_numeric($get('price')) ? (float) $get('price') : null,
+                                                (bool) $get('../../is_round_trip'),
+                                            ))
                                             ->required()
                                             ->numeric()
                                             ->minValue(0)
@@ -2579,6 +2593,30 @@ class TicketForm
         );
 
         return $price === null ? null : '$'.number_format($price, 2, ',', '.');
+    }
+
+    /**
+     * Cuánto va a valer cada boleto de un pasaje de ida y vuelta, por ejemplo
+     * "Ida $78.000 · Vuelta $78.000". Null en solo ida o sin precio: ahí el
+     * precio del pasajero ya es el del único boleto.
+     */
+    public static function legBreakdown(int|float|null $passagePrice, bool $isRoundTrip): ?string
+    {
+        if (! $isRoundTrip || $passagePrice === null) {
+            return null;
+        }
+
+        [$outbound, $return] = FixedTicketPrice::split($passagePrice, 2);
+
+        return 'Ida '.self::money($outbound).' · Vuelta '.self::money($return);
+    }
+
+    /** Monto sin decimales si es entero ("$78.000") y con centavos si no ("$7.500,50"). */
+    private static function money(float $amount): string
+    {
+        $decimals = fmod($amount, 1.0) === 0.0 ? 0 : 2;
+
+        return '$'.number_format($amount, $decimals, ',', '.');
     }
 
     /**

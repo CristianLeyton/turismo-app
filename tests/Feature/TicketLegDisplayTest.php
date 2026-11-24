@@ -172,6 +172,27 @@ class TicketLegDisplayTest extends TestCase
         $this->assertSame(0, substr_count($html, 'Fecha y horario a confirmar'));
     }
 
+    public function test_la_vuelta_con_precio_propio_no_remite_el_precio_a_la_ida(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(idaDate: null, vueltaDate: null);
+        $ida->update(['price' => 7500]);
+        $vuelta->update(['price' => 7500]);
+
+        $html = $this->renderSummary($vuelta->fresh());
+
+        $this->assertStringContainsString("Boleto de ida N°{$ida->id}.", $html);
+        $this->assertStringNotContainsString('El precio del pasaje está en ese boleto', $html);
+    }
+
+    public function test_la_vuelta_vieja_sin_repartir_remite_el_precio_a_la_ida(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(idaDate: null, vueltaDate: null);
+
+        $html = $this->renderSummary($vuelta);
+
+        $this->assertStringContainsString("Boleto de ida N°{$ida->id}. El precio del pasaje está en ese boleto.", $html);
+    }
+
     public function test_la_vuelta_sin_ida_no_falla(): void
     {
         [$ida, $vuelta] = $this->roundTrip(idaDate: null, vueltaDate: null);

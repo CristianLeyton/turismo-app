@@ -317,9 +317,42 @@ class Ticket extends Model
     }
 
     /**
-     * Boleto de ida hermano de este tramo de vuelta (misma venta y pasajero).
-     * El precio del diferido vive en la ida: la vuelta lista "—" con una nota
-     * que referencia ese boleto. Null si no hay hermano (dato reparado/borro).
+     * Boletos vigentes del pasaje de este boleto: él mismo y, si existe, su
+     * otro tramo (misma venta y pasajero), ordenados ida primero. Solo ida,
+     * con el otro tramo eliminado o con datos irregulares (más de dos boletos
+     * del pasajero en la venta, o dos que no son una ida y una vuelta), es
+     * solo este boleto: así nunca se reparte precio ni método de pago entre
+     * boletos que no forman un pasaje. Es la unidad con la que se editan el
+     * precio y el método de pago.
+     *
+     * @return Collection<int, self>
+     */
+    public function passageTickets(): Collection
+    {
+        $alone = new Collection([$this]);
+
+        if ($this->sale_id === null || ! $this->isPartOfRoundTrip()) {
+            return $alone;
+        }
+
+        $tickets = self::query()
+            ->where('sale_id', $this->sale_id)
+            ->where('passenger_id', $this->passenger_id)
+            ->orderBy('is_return_leg')
+            ->orderBy('id')
+            ->get();
+
+        $isPair = $tickets->count() === 2
+            && $tickets->filter(fn (self $ticket): bool => $ticket->isReturnLeg())->count() === 1
+            && $tickets->contains(fn (self $ticket): bool => $ticket->is($this));
+
+        return $isPair ? $tickets : $alone;
+    }
+
+    /**
+     * Boleto de ida hermano de este tramo de vuelta (misma venta y pasajero),
+     * para identificar la vuelta ("Vuelta de N°X"). Null si no hay hermano
+     * (dato reparado o borrado).
      */
     public function roundTripOutboundTicket(): ?self
     {
@@ -353,51 +386,29 @@ class Ticket extends Model
     }
 
     /**
-     * Precio para mostrar en PDF y panel.
-     * El tramo de vuelta muestra el precio del boleto de ida asociado (mismo
-     * pasajero, misma venta), porque el precio del diferido vive en la ida.
-     */
-    public function getDisplayPriceAttribute(): float
-    {
-        if (! $this->isReturnLeg()) {
-            return (float) $this->price;
-        }
-
-        $outbound = $this->outboundLeg();
-
-        return $outbound ? (float) $outbound->price : 0;
-    }
-
-    /**
-     * Boleto que lleva el precio del pasaje: el propio boleto si es ida, o su
-     * ida vigente si es una vuelta (null si esa ida no existe).
-     */
-    public function pricedLeg(): ?self
-    {
-        return $this->isReturnLeg() ? $this->outboundLeg() : $this;
-    }
-
-    /**
-     * ¿El pasaje se vendió con el precio cargado a mano? Se lee siempre de la
-     * ida: la vuelta no guarda modo de precio propio. Los boletos vendidos
-     * antes de registrar el modo responden false.
+     * ¿El precio del pasaje lo maneja una persona? Sí si algún boleto vigente
+     * del pasaje está registrado como "manual": los dos tramos comparten el
+     * modo, salvo pasajes viejos sin repartir, donde solo la ida lo tiene.
+     * Los boletos vendidos antes de registrar el modo responden false.
      */
     public function isPricedManually(): bool
     {
-        return $this->pricedLeg()?->price_mode === self::PRICE_MODE_MANUAL;
+        return $this->price_mode === self::PRICE_MODE_MANUAL
+            || $this->passageTickets()->contains(fn (self $ticket): bool => $ticket->price_mode === self::PRICE_MODE_MANUAL);
     }
 
     /**
-     * Boleto de ida vigente de este tramo de vuelta (mismo pasajero, misma
-     * venta), que es el que lleva el precio de la ida y vuelta.
+     * Boleto del pasaje del que se leen el modo de precio y el seguro: este
+     * mismo si los tiene registrados o, en un pasaje viejo sin repartir, el
+     * otro tramo que sí los tiene. Null si ninguno los tiene.
      */
-    public function outboundLeg(): ?self
+    public function pricingSource(): ?self
     {
-        return self::where('sale_id', $this->sale_id)
-            ->where('passenger_id', $this->passenger_id)
-            ->where('is_round_trip', true)
-            ->where('is_return_leg', false)
-            ->first();
+        if ($this->price_mode !== null) {
+            return $this;
+        }
+
+        return $this->passageTickets()->first(fn (self $ticket): bool => $ticket->price_mode !== null);
     }
 
     /**

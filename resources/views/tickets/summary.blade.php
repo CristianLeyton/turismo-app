@@ -333,6 +333,10 @@
                                         (bool) $get('is_round_trip'),
                                     );
                                 @endphp
+                                @php
+                                    $passagePrice = $fixedPrice ?? (isset($passenger['price']) && is_numeric($passenger['price']) ? (float) $passenger['price'] : null);
+                                    $legBreakdown = \App\Filament\Resources\Tickets\Schemas\TicketForm::legBreakdown($passagePrice, (bool) $get('is_round_trip'));
+                                @endphp
                                 @if ($fixedPrice !== null)
                                     ${{ number_format($fixedPrice, 2, ',', '.') }}
                                 @else
@@ -341,6 +345,9 @@
                                         : 'No especificado' }}
                                 @endif
                             </div>
+                            @if ($legBreakdown)
+                                <div class="text-xs text-gray-500 dark:text-gray-400">{{ $legBreakdown }}</div>
+                            @endif
                         </div>
                         <div class="flex-1 text-right">
                             <div class="text-sm text-gray-500 dark:text-gray-400 mb-1">

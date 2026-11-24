@@ -77,7 +77,7 @@ class TicketPriceModeTest extends TestCase
         $this->assertTrue($ticket->fresh()->isPricedManually());
     }
 
-    public function test_la_vuelta_lee_el_modo_de_su_ida(): void
+    public function test_la_vuelta_de_un_pasaje_viejo_lee_el_modo_de_su_ida(): void
     {
         $this->ticket(['price' => 9000, 'is_round_trip' => true, 'is_return_leg' => false, 'price_mode' => Ticket::PRICE_MODE_MANUAL]);
         $vuelta = $this->ticket(['price' => 0, 'is_round_trip' => true, 'is_return_leg' => true]);
@@ -92,7 +92,6 @@ class TicketPriceModeTest extends TestCase
         $vuelta = $this->ticket(['price' => 0, 'is_round_trip' => true, 'is_return_leg' => true]);
         $ida->delete();
 
-        $this->assertNull($vuelta->fresh()->pricedLeg());
         $this->assertFalse($vuelta->fresh()->isPricedManually());
     }
 

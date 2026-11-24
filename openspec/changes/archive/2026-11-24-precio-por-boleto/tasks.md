@@ -39,7 +39,7 @@
 ## 7. Verificación integral
 
 - [x] 7.1 Correr `vendor/bin/pint --dirty --format agent` y la suite completa (`php artisan test --compact`), con `php artisan icons:cache` antes si tarda. Verificar que todo queda en verde.
-- [ ] 7.2 Probar en el navegador: venta de ida y vuelta a mano y con precio fijo, edición desde la vuelta, PDF, panel de clientes, modal de eliminación y `tickets:repartir-precios --simular` sobre una copia de datos reales. Verificar que los totales de Ventas no cambian antes y después del reparto.
+- [x] 7.2 Probar en el navegador: venta de ida y vuelta a mano y con precio fijo, edición desde la vuelta, PDF, panel de clientes, modal de eliminación y `tickets:repartir-precios --simular` sobre una copia de datos reales. Verificar que los totales de Ventas no cambian antes y después del reparto.
 
 ## Workflow follow-up
 

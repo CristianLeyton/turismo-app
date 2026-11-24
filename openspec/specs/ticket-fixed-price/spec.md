@@ -7,7 +7,7 @@ Define cómo se calcula el precio de los boletos a partir de los parámetros de 
 ## Requirements
 
 ### Requirement: Precio fijo apagado por parámetro
-Con el parámetro "Precio fijo activo" apagado, que es el valor sin configurar, la venta y la edición de boletos SHALL funcionar como hasta ahora, con el precio cargado a mano por pasajero. Con el parámetro prendido, nadie MUST poder cargar ni cambiar a mano el precio de un boleto, cualquiera sea su permiso, salvo al editar un boleto cuya ida está registrada como "manual".
+Con el parámetro "Precio fijo activo" apagado, que es el valor sin configurar, la venta y la edición de boletos SHALL funcionar como hasta ahora, con el precio cargado a mano por pasajero. Con el parámetro prendido, nadie MUST poder cargar ni cambiar a mano el precio de un boleto, cualquiera sea su permiso, salvo al editar un boleto registrado como "manual".
 
 #### Scenario: Parámetro apagado
 - **GIVEN** el precio fijo apagado
@@ -20,7 +20,7 @@ Con el parámetro "Precio fijo activo" apagado, que es el valor sin configurar, 
 - **THEN** el campo "Precio" de cada pasajero muestra el monto calculado y no se puede editar
 
 ### Requirement: Cálculo del precio en la venta
-Con el precio fijo prendido, el precio de cada pasajero SHALL ser el precio del boleto más el seguro para menores si viaja con un menor, multiplicado por 2 si la venta es de ida y vuelta. Las mascotas MUST NOT sumar al precio. El campo "Precio" MUST actualizarse al marcar o desmarcar el menor y al elegir solo ida o ida y vuelta.
+Con el precio fijo prendido, el precio del pasaje de cada pasajero SHALL ser el precio del boleto más el seguro para menores si viaja con un menor, multiplicado por 2 si la venta es de ida y vuelta. En ida y vuelta, ese monto MUST repartirse entre la ida y la vuelta según la capacidad `ticket-leg-price`. Las mascotas MUST NOT sumar al precio. El campo "Precio" MUST actualizarse al marcar o desmarcar el menor y al elegir solo ida o ida y vuelta.
 
 #### Scenario: Solo ida sin menor
 - **GIVEN** precio del boleto 5000 y seguro 800
@@ -35,7 +35,7 @@ Con el precio fijo prendido, el precio de cada pasajero SHALL ser el precio del 
 #### Scenario: Ida y vuelta con menor
 - **GIVEN** precio del boleto 5000 y seguro 800
 - **WHEN** se vende ida y vuelta a un adulto con menor
-- **THEN** el boleto de ida vale 11600 y el de vuelta vale 0
+- **THEN** el pasaje vale 11600: el boleto de ida vale 5800 y el de vuelta vale 5800
 
 #### Scenario: Con mascota
 - **GIVEN** precio del boleto 5000 y seguro 800
@@ -48,17 +48,17 @@ Con el precio fijo prendido, el precio de cada pasajero SHALL ser el precio del 
 - **THEN** el campo "Precio" de ese pasajero pasa de 5000 a 5800 antes de emitir
 
 ### Requirement: Precio fijo en ventas con tramos sin fecha
-En una venta de ida y vuelta con algún tramo sin fecha, el precio SHALL calcularse igual que con las dos fechas: el monto completo queda en el boleto de ida del pasajero y el boleto de vuelta vale 0.
+En una venta de ida y vuelta con algún tramo sin fecha, el precio SHALL calcularse y repartirse igual que con las dos fechas: cada boleto, con fecha o pendiente, lleva su parte del pasaje.
 
 #### Scenario: Vuelta sin fecha
 - **GIVEN** precio del boleto 5000 y seguro 800
 - **WHEN** se vende ida con fecha y vuelta sin fecha a un adulto sin menor
-- **THEN** el boleto de ida vale 10000 y el boleto pendiente de vuelta vale 0
+- **THEN** el boleto de ida vale 5000 y el boleto pendiente de vuelta vale 5000
 
 #### Scenario: Ambos tramos sin fecha
 - **GIVEN** precio del boleto 5000 y seguro 800
 - **WHEN** se vende ida y vuelta sin fechas a un adulto con menor
-- **THEN** el boleto de ida vale 11600 y el de vuelta vale 0
+- **THEN** el boleto de ida vale 5800 y el de vuelta vale 5800
 
 ### Requirement: El precio se calcula al emitir
 Al emitir con el precio fijo prendido, el sistema SHALL calcular el precio de cada boleto con los parámetros vigentes en ese momento y MUST ignorar el precio que envíe el formulario.
@@ -105,11 +105,11 @@ Cambiar los montos del precio fijo, o prenderlo o apagarlo, MUST NOT cambiar el 
 - **THEN** el boleto sigue valiendo 5000
 
 ### Requirement: Precio no editable al editar un boleto
-Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. La excepción son los boletos cuyo boleto de ida está registrado como "manual": en ellos el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado.
+Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. La excepción son los boletos registrados como "manual": en ellos el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado.
 
 #### Scenario: Campo bloqueado
 - **GIVEN** el precio fijo prendido
-- **WHEN** un usuario con permiso de edición abre la edición de un boleto de ida registrado como "fijo" o sin modo de precio
+- **WHEN** un usuario con permiso de edición abre la edición de un boleto registrado como "fijo" o sin modo de precio
 - **THEN** ve el precio, pero no lo puede cambiar
 
 #### Scenario: Pedido manipulado
@@ -118,12 +118,12 @@ Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Pr
 - **THEN** el boleto sigue valiendo 5000
 
 #### Scenario: Boleto vendido a mano
-- **GIVEN** el precio fijo prendido y un boleto de ida registrado como "manual" de 4500
+- **GIVEN** el precio fijo prendido y un boleto solo ida registrado como "manual" de 4500
 - **WHEN** un usuario con permiso de edición cambia el precio a 5000 y guarda
 - **THEN** el boleto pasa a valer 5000 y el cambio queda en el "Historial de ediciones"
 
 ### Requirement: Ajuste del seguro al editar el menor
-Con el precio fijo prendido, agregar el menor en un tramo SHALL sumar un seguro al boleto de ida de ese pasajero en esa venta, y quitarlo MUST restarlo. Si la ida está registrada como "fijo", el monto MUST ser el seguro registrado en ella. Si la ida está registrada como "manual", el precio MUST NOT cambiar solo. Si la ida no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Vale igual si se edita la ida o la vuelta: la vuelta sigue en 0. Si el seguro es 0, el precio no cambia.
+Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un seguro a ese mismo boleto, y quitarlo MUST restárselo. El otro tramo del pasaje MUST NOT cambiar. Si el boleto está registrado como "fijo", el monto MUST ser el seguro registrado en él. Si está registrado como "manual", el precio MUST NOT cambiar solo. Si no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Si el seguro es 0, el precio no cambia.
 
 #### Scenario: Agregar el menor en la ida
 - **GIVEN** un boleto solo ida "fijo" de 5000 sin menor, con seguro registrado 800
@@ -131,14 +131,24 @@ Con el precio fijo prendido, agregar el menor en un tramo SHALL sumar un seguro 
 - **THEN** el boleto pasa a valer 5800
 
 #### Scenario: Agregar el menor en la vuelta
-- **GIVEN** una ida y vuelta sin menor, con la ida "fijo" a 10000 con seguro registrado 800 y la vuelta a 0
+- **GIVEN** una ida y vuelta sin menor, con la ida y la vuelta "fijo" a 5000 con seguro registrado 800
 - **WHEN** se edita el boleto de vuelta y se agrega el menor
-- **THEN** la ida pasa a valer 10800 y la vuelta sigue en 0
+- **THEN** la vuelta pasa a valer 5800 y la ida sigue en 5000
 
 #### Scenario: Quitar el menor en la ida
-- **GIVEN** una ida y vuelta con menor en los dos tramos, con la ida "fijo" a 11600 con seguro registrado 800
+- **GIVEN** una ida y vuelta con menor en los dos tramos, con la ida y la vuelta "fijo" a 5800 con seguro registrado 800
 - **WHEN** se edita la ida y se quita el menor
-- **THEN** la ida pasa a valer 10800
+- **THEN** la ida pasa a valer 5000 y la vuelta sigue en 5800
+
+#### Scenario: Vuelta de un pasaje anterior sin repartir
+- **GIVEN** una ida y vuelta anterior que quedó con la ida a 10000 y la vuelta a 0, sin modo de precio, y el período de esa venta con seguro 800
+- **WHEN** se edita la vuelta y se agrega el menor
+- **THEN** la vuelta pasa a valer 800 y la ida sigue en 10000
+
+#### Scenario: Quitar el menor en la vuelta de un pasaje anterior sin repartir
+- **GIVEN** una ida y vuelta anterior con menor que quedó con la ida a 11600 (seguro incluido) y la vuelta a 0, sin modo de precio, y el período de esa venta con seguro 800
+- **WHEN** se edita la vuelta y se quita el menor
+- **THEN** la vuelta no puede bajar de 0, así que el seguro se descuenta de la ida: la ida pasa a valer 10800 y la vuelta sigue en 0
 
 #### Scenario: Seguro de la grilla cambiado desde la venta
 - **GIVEN** un boleto solo ida "fijo" vendido a 5800 con menor y seguro registrado 800, y el período de esa venta ahora tiene seguro 1000
@@ -156,9 +166,9 @@ Con el precio fijo prendido, agregar el menor en un tramo SHALL sumar un seguro 
 - **THEN** el precio no cambia solo y se puede editar a mano
 
 #### Scenario: Vuelta de un boleto vendido a mano
-- **GIVEN** el precio fijo prendido y una ida y vuelta con la ida "manual" a 9000
+- **GIVEN** el precio fijo prendido y una ida y vuelta "manual" con la ida y la vuelta a 4500
 - **WHEN** se edita la vuelta y se agrega el menor
-- **THEN** la ida sigue valiendo 9000
+- **THEN** los dos boletos siguen valiendo 4500
 
 #### Scenario: Seguro cambiado desde la venta
 - **GIVEN** un período desde el 20/11/2026 con seguro 5000 y otro desde el 02/12/2026 con seguro 8000, y un boleto solo ida sin modo de precio vendido el 25/11/2026 a 75000 con menor
@@ -180,21 +190,13 @@ Con el precio fijo prendido, agregar el menor en un tramo SHALL sumar un seguro 
 - **WHEN** se edita un boleto de cualquier modo y se agrega el menor
 - **THEN** el precio no cambia solo y se puede editar a mano, como hasta ahora
 
-### Requirement: Vuelta sin boleto de ida activo
-Con el precio fijo prendido, si se agrega o quita el menor en un boleto de vuelta cuyo boleto de ida no está vigente, la edición SHALL rechazarse sin guardar nada y MUST avisar que no se encontró el boleto de ida donde ajustar el seguro.
-
-#### Scenario: Ida eliminada
-- **GIVEN** el precio fijo prendido y una ida y vuelta cuyo boleto de ida fue eliminado
-- **WHEN** se edita la vuelta y se agrega el menor
-- **THEN** no se guarda ningún cambio y aparece el aviso
-
 ### Requirement: Ajuste del seguro en el historial
-El ajuste del seguro SHALL quedar en el "Historial de ediciones" del boleto de ida como cambio de "Precio", con el valor anterior, el nuevo y el motivo de la edición. Si el menor se cambió desde la vuelta, el registro MUST indicar que se cambió el menor en la vuelta. El resumen de confirmación de la edición MUST mostrar el cambio de precio antes de guardar.
+El ajuste del seguro SHALL quedar en el "Historial de ediciones" del boleto editado como cambio de "Precio", con el valor anterior, el nuevo y el motivo de la edición. El resumen de confirmación de la edición MUST mostrar el cambio de precio antes de guardar.
 
 #### Scenario: Ajuste desde la vuelta
-- **GIVEN** seguro 800 y una ida y vuelta con la ida a 10000
+- **GIVEN** seguro 800 y una ida y vuelta con la vuelta "fijo" a 5000
 - **WHEN** se edita la vuelta, se agrega el menor con el motivo "Avisó por teléfono" y se confirma
-- **THEN** el historial del boleto de ida registra "Precio" de 10000 a 10800, con el motivo "Avisó por teléfono" y la aclaración de que se cambió el menor en la vuelta
+- **THEN** el historial del boleto de vuelta registra "Precio" de 5000 a 5800 con el motivo "Avisó por teléfono"
 
 #### Scenario: Resumen antes de guardar
 - **GIVEN** seguro 800 y un boleto solo ida de 5000
@@ -227,7 +229,7 @@ Con el precio fijo prendido, los montos del boleto y del seguro de una venta SHA
 #### Scenario: Ida y vuelta con tramo sin fecha
 - **GIVEN** los mismos períodos
 - **WHEN** el 25/11/2026 se vende ida con fecha y vuelta sin fecha a un adulto sin menor
-- **THEN** el boleto de ida vale 140000 y el de vuelta vale 0
+- **THEN** el boleto de ida vale 70000 y el de vuelta vale 70000
 
 #### Scenario: Reprogramación a otro período
 - **GIVEN** un boleto vendido el 25/11/2026 a 70000 para el 28/11/2026
@@ -243,7 +245,7 @@ Con el precio fijo prendido, si al armar o emitir una venta no hay ningún perí
 - **THEN** no se crea ningún boleto y aparece el aviso
 
 ### Requirement: Modo de precio registrado en la venta
-Cada boleto de ida emitido SHALL registrar cómo se calculó su precio: "fijo" si se vendió con el precio fijo prendido, o "manual" si se cargó a mano. Con el modo "fijo" MUST registrar también el seguro para menores por tramo del período vigente al emitir, aunque el pasajero no viaje con un menor. El boleto de vuelta MUST NOT registrar nada propio: su modo y su seguro son siempre los de su boleto de ida.
+Cada boleto emitido, de ida o de vuelta, SHALL registrar cómo se calculó su precio: "fijo" si se vendió con el precio fijo prendido, o "manual" si se cargó a mano. Con el modo "fijo" MUST registrar también el seguro para menores por tramo del período vigente al emitir, aunque el pasajero no viaje con un menor. Los dos boletos de un pasaje MUST registrar el mismo modo y el mismo seguro.
 
 #### Scenario: Venta con precio fijo
 - **GIVEN** el precio fijo prendido con un período vigente de boleto 5000 y seguro 800
@@ -258,12 +260,12 @@ Cada boleto de ida emitido SHALL registrar cómo se calculó su precio: "fijo" s
 #### Scenario: Ida y vuelta
 - **GIVEN** el precio fijo prendido con seguro 800
 - **WHEN** se vende ida y vuelta a un adulto
-- **THEN** la ida queda registrada como "fijo" con seguro 800 y la vuelta no registra modo ni seguro
+- **THEN** la ida y la vuelta quedan registradas como "fijo" con seguro 800
 
 #### Scenario: Ventas con tramos sin fecha
 - **GIVEN** el precio fijo prendido con seguro 800
 - **WHEN** se vende ida y vuelta con algún tramo sin fecha, o ambos
-- **THEN** el boleto de ida queda registrado como "fijo" con seguro 800, igual que con las dos fechas
+- **THEN** los dos boletos quedan registrados como "fijo" con seguro 800, igual que con las dos fechas
 
 #### Scenario: El seguro registrado no cambia con la grilla
 - **GIVEN** un boleto vendido como "fijo" con seguro 800
@@ -271,7 +273,7 @@ Cada boleto de ida emitido SHALL registrar cómo se calculó su precio: "fijo" s
 - **THEN** el boleto sigue registrado con seguro 800
 
 ### Requirement: Boletos vendidos antes del registro del modo
-Los boletos emitidos antes de este cambio SHALL quedar sin modo de precio registrado. La actualización del sistema MUST NOT modificar ningún dato de los boletos ni de las ventas existentes, incluido su precio.
+Los boletos emitidos antes del registro del modo de precio SHALL quedar sin modo de precio registrado, salvo que el reparto de pasajes de la capacidad `ticket-leg-price` copie a la vuelta el modo de su ida. La actualización que agregó el registro del modo MUST NOT modificar ningún dato de los boletos ni de las ventas existentes, incluido su precio.
 
 #### Scenario: Actualización del sistema
 - **GIVEN** boletos vendidos antes de la actualización, con su precio

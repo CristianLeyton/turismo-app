@@ -250,7 +250,7 @@ Un menor acompañante SHALL registrarse como pasajero vinculado al adulto, pero 
 - **THEN** se crean dos pasajeros (adulto y menor), pero un solo boleto de ida con un solo asiento
 
 ### Requirement: Precio y método de pago por pasajero
-Cada pasajero MUST tener precio (entre 0 y 999999) y un método de pago activo. Con el precio fijo apagado, el vendedor carga el precio a mano; con el precio fijo prendido, el precio lo calcula el sistema según la capacidad `ticket-fixed-price` y no se puede editar. Al emitir, el sistema rechaza métodos inexistentes o inactivos. Quien tiene el permiso `payment_methods.create` puede crear un método de pago nuevo desde el mismo selector, que queda activo y seleccionado.
+Cada pasajero MUST tener precio (entre 0 y 999999) y un método de pago activo. El precio es el de su pasaje y, en ida y vuelta, se reparte entre sus boletos según la capacidad `ticket-leg-price`. Con el precio fijo apagado, el vendedor carga el precio a mano; con el precio fijo prendido, el precio lo calcula el sistema según la capacidad `ticket-fixed-price` y no se puede editar. Al emitir, el sistema rechaza métodos inexistentes o inactivos. Quien tiene el permiso `payment_methods.create` puede crear un método de pago nuevo desde el mismo selector, que queda activo y seleccionado.
 
 #### Scenario: Método inactivo
 - **WHEN** se emite una venta con un método de pago inactivo
@@ -260,6 +260,11 @@ Cada pasajero MUST tener precio (entre 0 y 999999) y un método de pago activo. 
 - **GIVEN** el precio fijo apagado
 - **WHEN** el vendedor carga 1500 como precio de un pasajero y emite
 - **THEN** el boleto se guarda con precio 1500
+
+#### Scenario: Precio a mano en ida y vuelta
+- **GIVEN** el precio fijo apagado
+- **WHEN** el vendedor carga 3000 como precio de un pasajero en una venta de ida y vuelta y emite
+- **THEN** el boleto de ida se guarda con precio 1500 y el de vuelta con precio 1500
 
 #### Scenario: Método de pago con el precio fijo prendido
 - **GIVEN** el precio fijo prendido
@@ -297,7 +302,7 @@ En ida y vuelta con un solo tramo sin fecha, el tramo con fecha SHALL emitirse c
 
 #### Scenario: Ida con fecha, vuelta pendiente
 - **WHEN** se vende ida con fecha y vuelta sin fecha
-- **THEN** la ida tiene viaje y asiento, y la vuelta es un boleto pendiente marcado como tramo de vuelta, con precio 0
+- **THEN** la ida tiene viaje y asiento, y la vuelta es un boleto pendiente marcado como tramo de vuelta, con su parte del precio del pasaje
 
 #### Scenario: Ida pendiente, vuelta con fecha
 - **WHEN** se vende ida sin fecha y vuelta con fecha
@@ -311,11 +316,11 @@ Al emitir, el sistema SHALL crear una venta con el usuario vendedor y la fecha y
 - **THEN** se crea una venta con 2 boletos y total 2500
 
 ### Requirement: Boletos de vuelta
-En ida y vuelta, el precio completo SHALL quedar en el boleto de ida, y el boleto de vuelta MUST tener precio 0 y origen y destino invertidos. El boleto de ida con vuelta fechada guarda la referencia al viaje de vuelta. Los boletos de vuelta repiten el método de pago y los acompañantes del pasajero.
+En ida y vuelta, el precio del pasaje SHALL repartirse entre el boleto de ida y el de vuelta según la capacidad `ticket-leg-price`. El boleto de vuelta MUST tener origen y destino invertidos. El boleto de ida con vuelta fechada guarda la referencia al viaje de vuelta. Los boletos de vuelta repiten el método de pago, el modo de precio, el seguro registrado y los acompañantes del pasajero.
 
 #### Scenario: Ida y vuelta con fechas
 - **WHEN** se emite ida y vuelta de 1 pasajero, Salta → Cafayate, a 5000
-- **THEN** el boleto de ida (Salta → Cafayate) vale 5000 y referencia al viaje de vuelta, y el de vuelta (Cafayate → Salta) vale 0
+- **THEN** el boleto de ida (Salta → Cafayate) vale 2500 y referencia al viaje de vuelta, y el de vuelta (Cafayate → Salta) vale 2500
 
 ### Requirement: Identificación del tramo de vuelta
 Un boleto se considera tramo de vuelta solo si está marcado explícitamente como tal. La emisión MUST marcar cada boleto como ida o como vuelta, en la venta con fecha, sin fecha y mixta. Si quien crea un boleto no indica la marca, el sistema la completa con la convención histórica (ida y vuelta, sin viaje de vuelta y precio 0). Una marca explícita de ida MUST NOT cambiarse por esa convención, y el precio no interviene al identificar la vuelta de un boleto existente.

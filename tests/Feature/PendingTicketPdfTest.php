@@ -8,6 +8,7 @@ use App\Models\Passenger;
 use App\Models\Sale;
 use App\Models\Setting;
 use App\Models\Ticket;
+use App\Models\TicketDateChange;
 use App\Models\User;
 use App\Services\TicketPdfService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -349,6 +350,118 @@ class PendingTicketPdfTest extends TestCase
             $this->assertStringContainsString($policy, $before);
             $this->assertStringContainsString($policy, $after);
         }
+    }
+
+    /**
+     * Peor caso: menor, mascota y la marca de reprogramación, sin fecha y con
+     * fecha. Antes un boleto con acompañante se desbordaba a otra hoja.
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function test_un_ida_y_vuelta_con_acompanante_y_mascota_entra_en_una_hoja(bool $withDate): void
+    {
+        $ida = $this->createPendingTicket();
+        $vuelta = $this->createPendingReturnFor($ida);
+
+        $ida->passenger->children()->create([
+            'first_name' => 'Pepito Alejandro',
+            'last_name' => 'Lopez Fernandez',
+            'dni' => '12345678',
+            'passenger_type' => 'child',
+        ]);
+
+        foreach ([$ida, $vuelta] as $ticket) {
+            $ticket->update([
+                'is_round_trip' => true,
+                'travels_with_child' => true,
+                'travels_with_pets' => true,
+                'pet_names' => 'Firulais y Michi',
+                'pet_count' => 2,
+            ]);
+
+            TicketDateChange::create([
+                'ticket_id' => $ticket->id,
+                'leg' => $ticket->isReturnLeg() ? TicketDateChange::LEG_RETURN : TicketDateChange::LEG_OUTBOUND,
+                'user_id' => $this->seller->id,
+            ]);
+        }
+
+        if ($withDate) {
+            $this->assignTripAndSeat($ida, '2026-10-05');
+            $this->assignTripAndSeat($vuelta, '2026-10-08');
+        }
+
+        $pdf = (new TicketPdfService)->generatePassengerTickets($ida->sale, collect([$ida->fresh(), $vuelta->fresh()]));
+
+        $this->assertSame(1, preg_match_all('#/Type\s*/Page[^s]#', $pdf), 'La ida y la vuelta tienen que entrar en una sola hoja A4.');
+    }
+
+    public function test_sin_fecha_no_se_imprime_la_fila_de_asiento(): void
+    {
+        $html = $this->renderPdfHtml($this->createPendingTicket());
+
+        $this->assertStringNotContainsString('SIN ASIENTO', $html);
+        $this->assertStringNotContainsString('Asiento:', $html);
+    }
+
+    public function test_el_aviso_sin_fecha_va_en_un_solo_recuadro(): void
+    {
+        $html = $this->renderPdfHtml($this->createPendingTicket());
+
+        $this->assertSame(1, substr_count($html, "class='pending-box'"));
+        $this->assertStringNotContainsString('pending-note', $html);
+    }
+
+    public function test_el_acompanante_va_en_una_sola_linea(): void
+    {
+        $ticket = $this->createPendingTicket();
+        $ticket->passenger->children()->create([
+            'first_name' => 'Pepito',
+            'last_name' => 'Lopez',
+            'dni' => '12345678',
+            'passenger_type' => 'child',
+        ]);
+        $ticket->update(['travels_with_child' => true, 'travels_with_pets' => true, 'pet_names' => 'Firulais', 'pet_count' => 1]);
+
+        $text = html_entity_decode($this->pendingNoticeText($ticket->fresh()));
+
+        $this->assertStringContainsString('Acompañante: Lopez Pepito · DNI 12345678', $text);
+        $this->assertStringContainsString('Mascotas: Firulais · Cantidad: 1', $text);
+        $this->assertStringContainsString('responsable del menor y de las mascotas durante todo el viaje', $text);
+        $this->assertStringNotContainsString('ACOMPAÑANTE', $text);
+        $this->assertSame(1, substr_count($text, 'responsable'), 'Un solo aviso, dentro del recuadro del acompañante.');
+    }
+
+    public function test_solo_con_menor_el_aviso_es_el_del_menor(): void
+    {
+        $ticket = $this->createPendingTicket();
+        $ticket->passenger->children()->create([
+            'first_name' => 'Pepito',
+            'last_name' => 'Lopez',
+            'dni' => '12345678',
+            'passenger_type' => 'child',
+        ]);
+        $ticket->update(['travels_with_child' => true]);
+
+        $text = html_entity_decode($this->pendingNoticeText($ticket->fresh()));
+
+        $this->assertStringContainsString('El pasajero adulto es responsable del menor durante todo el viaje. El menor no ocupa asiento.', $text);
+        $this->assertStringNotContainsString('Mascotas:', $text);
+    }
+
+    /** Asigna viaje y asiento al boleto: pasa a ser un boleto con fecha. */
+    private function assignTripAndSeat(Ticket $ticket, string $date): void
+    {
+        $bus = Bus::findOrFail($ticket->bus_id);
+        $route = \App\Models\Route::firstOrCreate(['name' => 'Ruta peor caso'], ['bus_id' => $bus->id, 'is_active' => true]);
+        foreach ([$ticket->origin_location_id, $ticket->destination_location_id] as $order => $locationId) {
+            \App\Models\RouteStop::firstOrCreate(['route_id' => $route->id, 'location_id' => $locationId], ['stop_order' => $order + 1]);
+        }
+        $schedule = \App\Models\Schedule::firstOrCreate(['route_id' => $route->id, 'name' => 'Mañana'], ['departure_time' => '08:00', 'arrival_time' => '12:00', 'is_active' => true]);
+        $trip = \App\Models\Trip::create(['route_id' => $route->id, 'schedule_id' => $schedule->id, 'bus_id' => $bus->id, 'trip_date' => $date]);
+        $seat = \App\Models\Seat::firstOrCreate(['bus_id' => $bus->id, 'seat_number' => '13'], ['is_active' => true, 'floor' => '1']);
+
+        $ticket->update(['trip_id' => $trip->id, 'seat_id' => $seat->id]);
     }
 
     /** N° de boleto tal como lo imprime el PDF: marcador único de cada boleto. */

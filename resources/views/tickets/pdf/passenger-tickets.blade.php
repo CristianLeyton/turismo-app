@@ -82,7 +82,7 @@
         .section-title {
             font-size: 11px;
             font-weight: bold;
-            margin-top: 3mm;
+            margin-top: 2mm;
             margin-bottom: 1mm;
             border-bottom: 1px solid #e5e7eb;
             padding-bottom: 1mm;
@@ -98,8 +98,8 @@
         .child-box {
             background: {{ $brand[100] }};
             border-left: 3px solid {{ $brand[500] }};
-            padding: 2mm;
-            margin-top: 2mm;
+            padding: 1.5mm 2mm;
+            margin-top: 1.5mm;
             border-radius: 4px;
             font-size: 10px;
         }
@@ -107,8 +107,8 @@
         .pet-box {
             background: #ffe9cf;
             border-left: 3px solid #ea580c;
-            padding: 2mm;
-            margin-top: 2mm;
+            padding: 1.5mm 2mm;
+            margin-top: 1.5mm;
             border-radius: 4px;
             font-size: 10px;
         }
@@ -117,47 +117,42 @@
             background: {{ $brand[50] }};
             border: 2px solid {{ $brand[100] }};
             color: {{ $brand[500] }};
-            font-size: 11px;
+            font-size: 10px;
             font-weight: bold;
-            padding: 2mm;
-            margin-bottom: 2mm;
+            padding: 1mm;
+            margin-top: 1.5mm;
             border-radius: 4px;
             text-align: center;
             letter-spacing: 0.5px;
         }
 
-        .pending-date {
+        /* Boleto sin fecha: título y aviso en un solo recuadro, para que entre
+           en la media hoja aunque lleve acompañante y mascota. */
+        .pending-box {
             background: #fef3c7;
             border: 2px solid #f59e0b;
-            color: #92400e;
-            font-size: 11px;
-            font-weight: bold;
-            padding: 2mm;
-            margin-bottom: 2mm;
             border-radius: 6px;
+            padding: 1.5mm 3mm;
+            font-size: 9.5px;
+            line-height: 1.35;
+            color: #92400e;
             text-align: center;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
         }
 
-        .pending-note {
-            background: #fef3c7;
-            border: 1.5px dashed #f59e0b;
-            border-radius: 6px;
-            padding: 2mm 3mm;
-            font-size: 10px;
-            line-height: 1.5;
-            color: #92400e;
-            text-align: center;
-            margin-bottom: 2mm;
+        .pending-title {
+            font-size: 11px;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            margin-bottom: 1mm;
         }
 
         .seat {
             font-size: 18px;
             font-weight: bold;
             color: {{ $brand[500] }};
-            margin: 2mm;
-            padding: 2mm;
+            margin: 1.5mm 2mm;
+            padding: 1.5mm;
             border-radius: 4px;
             border: 1px solid {{ $brand[100] }};
             text-align: center;
@@ -194,25 +189,15 @@
             font-size: 9px;
         }
 
-        .child-warning {
-            margin-top: 2mm;
-            padding: 2mm;
-            background: {{ $brand[100] }};
-            border-left: 3px solid {{ $brand[500] }};
+        /* Aviso de responsabilidad dentro del recuadro del acompañante: en la
+           columna de condiciones no entraba y el boleto pasaba a otra hoja. */
+        .companion-note {
             font-size: 9px;
             font-weight: bold;
-            color: {{ $brand[800] }};
+            margin-top: 0.5mm;
         }
 
-        .pet-warning {
-            margin-top: 2mm;
-            padding: 2mm;
-            background: #ffe9cf;
-            border-left: 3px solid #ea580c;
-            font-size: 9px;
-            font-weight: bold;
-            color: #9a3412;
-        }
+
 
         .company-header {
             text-align: center;
@@ -333,21 +318,30 @@
                                     </div>
                                 @endif
 
-                                @if ($hasChild)
-                                    @foreach ($ticket->passenger->children as $child)
-                                        <div class='child-box'>
-                                            <strong style="color: {{ $brand[500] }};">ACOMPAÑANTE</strong><br>
-                                            <strong>Nombre:</strong> {{ $child->full_name }}<br>
-                                            <strong>Documento:</strong> {{ $child->dni }}
+                                {{-- Acompañantes: cada uno en una línea y el aviso de responsabilidad
+                                     en el mismo recuadro (en la columna de condiciones no entraba y el
+                                     boleto pasaba a otra hoja). Con menor y mascotas, un solo recuadro. --}}
+                                @if ($hasChild || $hasPets)
+                                    <div class='{{ $hasChild ? 'child-box' : 'pet-box' }}'>
+                                        @if ($hasChild)
+                                            @foreach ($ticket->passenger->children as $child)
+                                                <strong style="color: {{ $brand[500] }};">Acompañante:</strong>
+                                                {{ $child->full_name }}@if (filled($child->dni)) &middot; DNI {{ $child->dni }}@endif<br>
+                                            @endforeach
+                                        @endif
+                                        @if ($hasPets)
+                                            <strong style="color: #ea580c;">Mascotas:</strong>
+                                            {{ $ticket->pet_names }}@if (filled($ticket->pet_count)) &middot; Cantidad: {{ $ticket->pet_count }}@endif<br>
+                                        @endif
+                                        <div class='companion-note' style="color: {{ $hasChild ? $brand[800] : '#9a3412' }};">
+                                            @if ($hasChild && $hasPets)
+                                                El pasajero adulto es responsable del menor y de las mascotas durante todo el viaje. No ocupan asiento.
+                                            @elseif ($hasChild)
+                                                El pasajero adulto es responsable del menor durante todo el viaje. El menor no ocupa asiento.
+                                            @else
+                                                El pasajero es responsable de las mascotas durante todo el viaje. Las mascotas no ocupan asiento.
+                                            @endif
                                         </div>
-                                    @endforeach
-                                @endif
-
-                                @if ($hasPets)
-                                    <div class='pet-box'>
-                                        <strong style="color: #ea580c;">ACOMPAÑANTE</strong><br>
-                                        <strong>Mascotas:</strong> {{ $ticket->pet_names }}<br>
-                                        <strong>Cantidad:</strong> {{ $ticket->pet_count }}
                                     </div>
                                 @endif
 
@@ -365,10 +359,8 @@
                                         hs<br>
                                         <strong>Ruta:</strong> {{ $ticket->trip->route->name ?? 'Regular' }}
                                     @else
-                                        <div class='pending-date'>
-                                            FECHA Y HORARIO A CONFIRMAR
-                                        </div>
-                                        <div class='pending-note'>
+                                        <div class='pending-box'>
+                                            <div class='pending-title'>FECHA Y HORARIO A CONFIRMAR</div>
                                             Al adquirir el pasaje queda en responsabilidad del pasajero
                                             elegir fecha y horario{{ $advanceHours > 0 ? " con al menos {$advanceHours}hs de anticipación, dentro de las cuales no se aplicaran recargos" : '' }}.
                                             La asignación del mismo se realizará solo si la unidad
@@ -386,6 +378,8 @@
                                 </div>
 
 
+                                {{-- Sin fecha no hay asiento: el aviso de fecha a confirmar ya lo dice. --}}
+                                @if ($ticket->trip)
                                 <table width='100%' cellspacing='0' cellpadding='0'>
                                     <tr>
                                         <td width='50%' valign='top'>
@@ -403,6 +397,7 @@
                                         </td>
                                     </tr>
                                 </table>
+                                @endif
 
                                 @if ($contactLines !== [])
                                     <div class='contact-lines'>
@@ -452,21 +447,6 @@
                                     • Dentro de las 72hs previas a la salida: 10% de retención <br>
                                     • Dentro de las 48hs previas a la salida: 20% de retención <br>
                                     • Dentro de las 24hs previas a la salida: 30% de retención <br>
-                                    @if ($hasChild)
-                                        <div class='child-warning'>
-                                            El pasajero adulto es responsable del menor durante todo el viaje. El menor
-                                            no ocupa asiento.
-                                        </div>
-                                    @endif
-
-                                    @if ($hasPets)
-                                        <div class='pet-warning'>
-                                            El pasajero es responsable de las mascotas durante todo el viaje. Las
-                                            mascotas
-                                            no ocupan asiento.
-                                        </div>
-                                    @endif
-
                                     <div class='section-title' style="font-size: 9px;">VENTA</div>
                                     <div class='box' style="font-size: 8px;">
                                         <strong>Fecha de emisión:</strong>

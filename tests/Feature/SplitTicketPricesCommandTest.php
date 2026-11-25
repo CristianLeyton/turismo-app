@@ -139,6 +139,35 @@ class SplitTicketPricesCommandTest extends TestCase
         $this->assertSame('78000', $vueltaEdit->new_value);
     }
 
+    public function test_la_conversion_se_reconoce_solo_por_su_motivo(): void
+    {
+        [$ida, $vuelta] = $this->oldRoundTrip(156000);
+
+        $this->artisan('tickets:repartir-precios')->assertSuccessful();
+
+        $this->assertTrue(TicketEdit::where('ticket_id', $ida->id)->sole()->isPriceSplit());
+        $this->assertTrue(TicketEdit::where('ticket_id', $vuelta->id)->sole()->isPriceSplit());
+
+        $otroMotivo = new TicketEdit([
+            'field' => TicketEdit::FIELD_PRICE,
+            'reason' => 'Prueba seguro guardado',
+            'user_id' => SplitTicketPrices::SYSTEM_USER_ID,
+        ]);
+        $sinMotivo = new TicketEdit([
+            'field' => TicketEdit::FIELD_PRICE,
+            'reason' => null,
+            'user_id' => SplitTicketPrices::SYSTEM_USER_ID,
+        ]);
+        $otroCampo = new TicketEdit([
+            'field' => TicketEdit::FIELD_DNI,
+            'reason' => TicketEdit::PRICE_SPLIT_REASON,
+        ]);
+
+        $this->assertFalse($otroMotivo->isPriceSplit());
+        $this->assertFalse($sinMotivo->isPriceSplit());
+        $this->assertFalse($otroCampo->isPriceSplit());
+    }
+
     public function test_no_toca_un_pasaje_con_un_tramo_eliminado(): void
     {
         [$ida, $vuelta] = $this->oldRoundTrip(156000);

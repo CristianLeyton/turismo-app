@@ -313,6 +313,125 @@ class TicketAuditResourceTest extends TestCase
         );
     }
 
+    // ====================== Conversión de precio ======================
+
+    /** Cambio de precio como lo deja el reparto automático (tickets:repartir-precios). */
+    private function convertTicketPrice(Ticket $ticket, ?string $at = null): TicketEdit
+    {
+        return $this->editTicket($ticket, 'price', 'Precio', '200', '100', TicketEdit::PRICE_SPLIT_REASON, $at);
+    }
+
+    /**
+     * IDs del Historial con los filtros ya aplicados al componente.
+     *
+     * @return list<int>
+     */
+    private function auditIds(\Livewire\Features\SupportTesting\Testable $component): array
+    {
+        return $component->instance()->getFilteredTableQuery()->pluck('tickets.id')->map(fn ($id): int => (int) $id)->all();
+    }
+
+    public function test_un_boleto_con_solo_la_conversion_no_aparece_en_el_historial(): void
+    {
+        $this->actingAs($this->admin);
+        Setting::set(Setting::PANEL_CLIENTES_ACTIVO, '1');
+
+        $convertido = $this->createOneWayTicket('2026-10-02');
+        $this->convertTicketPrice($convertido);
+
+        $editado = $this->createOneWayTicket('2026-10-03');
+        $this->editTicket($editado);
+
+        $this->assertSame([$editado->id], TicketAuditResource::getEloquentQuery()->pluck('tickets.id')->all());
+
+        $component = Livewire::test(TicketAuditResource::getPages()['index']->getPage());
+
+        $component->set('tableFilters.audit_state.value', 'edited');
+        $this->assertSame([$editado->id], $this->auditIds($component));
+
+        $component->set('tableFilters.audit_state.value', null);
+        $component->set('tableFilters.actor.value', 'sellers');
+        $this->assertSame([$editado->id], $this->auditIds($component));
+    }
+
+    public function test_un_boleto_reprogramado_y_convertido_aparece_solo_como_reprogramado(): void
+    {
+        $this->actingAs($this->admin);
+
+        $ticket = $this->createOneWayTicket('2026-10-02');
+        $this->convertTicketPrice($ticket);
+        $this->rescheduleTicket($ticket, $this->admin->id, '2026-10-06');
+
+        $component = Livewire::test(TicketAuditResource::getPages()['index']->getPage());
+
+        $this->assertSame([$ticket->id], $this->auditIds($component));
+        $component->assertTableColumnStateSet('estado', 'Reprogramado', $ticket);
+    }
+
+    public function test_un_cambio_de_precio_del_super_administrador_con_otro_motivo_cuenta_como_edicion(): void
+    {
+        $this->actingAs($this->admin);
+
+        $ticket = $this->createOneWayTicket('2026-10-02');
+        $this->editTicket($ticket, 'price', 'Precio', '100', '120', 'Prueba seguro guardado');
+
+        Livewire::test(TicketAuditResource::getPages()['index']->getPage())
+            ->assertCanSeeTableRecords([$ticket])
+            ->assertTableColumnStateSet('estado', 'Editado', $ticket);
+
+        $this->assertSame(['price'], $ticket->fresh()->visibleEdits()->pluck('field')->all());
+    }
+
+    public function test_el_filtro_por_precio_solo_encuentra_la_conversion_donde_se_muestra(): void
+    {
+        $this->actingAs($this->admin);
+
+        $soloConversion = $this->createOneWayTicket('2026-10-02');
+        $this->convertTicketPrice($soloConversion);
+
+        $conversionYDni = $this->createOneWayTicket('2026-10-03');
+        $this->convertTicketPrice($conversionYDni);
+        $this->editTicket($conversionYDni, 'dni', 'DNI', '45678912', '45678913');
+
+        $component = Livewire::test(TicketAuditResource::getPages()['index']->getPage())
+            ->filterTable('edit_search', ['fields' => ['price']]);
+
+        $this->assertSame([$conversionYDni->id], $this->auditIds($component));
+    }
+
+    public function test_la_conversion_no_cuenta_para_la_ultima_actividad(): void
+    {
+        $this->actingAs($this->admin);
+
+        $ticket = $this->createOneWayTicket('2026-10-02');
+        $this->editTicket($ticket, 'dni', 'DNI', '45678912', '45678913', at: '2026-10-28 10:00:00');
+        $this->convertTicketPrice($ticket, '2026-10-31 07:01:46');
+
+        $this->assertSame('28/10/2026 10:00', TicketAuditTable::ultimaActividad($ticket->fresh())?->format('d/m/Y H:i'));
+
+        Livewire::test(TicketAuditResource::getPages()['index']->getPage())
+            ->assertTableColumnFormattedStateSet('ultima_actividad', '28/10/2026 10:00', $ticket);
+    }
+
+    public function test_el_orden_por_ultima_actividad_ignora_la_conversion(): void
+    {
+        $this->actingAs($this->admin);
+
+        // Editado el 28/10 y convertido el 31/10: su actividad es el 28/10.
+        $convertido = $this->createOneWayTicket('2026-10-02');
+        $this->editTicket($convertido, at: '2026-10-28 10:00:00');
+        $this->convertTicketPrice($convertido, '2026-10-31 07:01:46');
+
+        $editado = $this->createOneWayTicket('2026-10-03');
+        $this->editTicket($editado, at: '2026-10-29 10:00:00');
+
+        $component = Livewire::test(TicketAuditResource::getPages()['index']->getPage());
+        $this->assertSame([$editado->id, $convertido->id], $component->instance()->getTableRecords()->pluck('id')->all());
+
+        $component->call('sortTable', 'ultima_actividad', 'asc');
+        $this->assertSame([$convertido->id, $editado->id], $component->instance()->getTableRecords()->pluck('id')->all());
+    }
+
     public function test_filtro_estado_eliminados(): void
     {
         $this->actingAs($this->admin);

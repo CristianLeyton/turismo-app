@@ -245,50 +245,132 @@ class Ticket extends Model
      * Solo boletos con al menos una edición visible; `$constraint` filtra
      * sobre la misma edición (tabla `visible_edits`).
      *
+     * Una edición es visible si es propia o es un dato del pasajero editado
+     * desde su ida o su vuelta. La conversión de precio cuenta solo si el
+     * boleto tiene además otra edición visible.
+     *
      * @param  Builder<Ticket>  $query
      * @param  (Closure(QueryBuilder): mixed)|null  $constraint
      * @return Builder<Ticket>
      */
     public function scopeWithVisibleEdits(Builder $query, ?Closure $constraint = null): Builder
     {
-        $edits = TicketEdit::visibleForOuterTicket();
+        $constrained = function (QueryBuilder $edits) use ($constraint): QueryBuilder {
+            if ($constraint) {
+                $constraint($edits);
+            }
 
-        if ($constraint) {
-            $constraint($edits);
-        }
+            return $edits;
+        };
 
-        return $query->whereExists($edits);
+        return $query->where(function (Builder $visible) use ($constraint, $constrained): void {
+            $visible
+                ->whereExists($constrained(TicketEdit::ownRealForOuterTicket()))
+                ->orWhereExists($constrained(TicketEdit::sharedForOuterTicket()));
+
+            // Sin condiciones, la conversión no agrega boletos: solo es
+            // visible donde ya hay otra edición.
+            if ($constraint) {
+                $visible->orWhere(fn (Builder $split): Builder => $split
+                    ->whereExists($constrained(TicketEdit::ownPriceSplitForOuterTicket()))
+                    ->where(fn (Builder $real): Builder => $real
+                        ->whereExists(TicketEdit::ownRealForOuterTicket())
+                        ->orWhereExists(TicketEdit::sharedForOuterTicket())));
+            }
+        });
     }
 
     /**
-     * Agrega `last_visible_edit_at`: fecha de la última edición visible del
-     * boleto (null si no tiene), calculada en la misma consulta de la lista.
+     * Agrega, calculadas en la misma consulta de la lista, las fechas que
+     * forman la "Última actividad": `last_own_edit_at` (última edición propia
+     * sin la conversión), `last_shared_edit_at` (último dato del pasajero
+     * editado desde su ida o su vuelta) y `last_date_change_at` (última
+     * reprogramación). Cada una es null si no hay.
      *
      * @param  Builder<Ticket>  $query
      * @return Builder<Ticket>
      */
-    public function scopeWithLastVisibleEditAt(Builder $query): Builder
+    public function scopeWithLastActivity(Builder $query): Builder
     {
         if ($query->getQuery()->columns === null) {
             $query->select('tickets.*');
         }
 
-        return $query->selectSub(
-            TicketEdit::visibleForOuterTicket()->selectRaw('MAX(visible_edits.created_at)'),
-            'last_visible_edit_at',
-        );
+        return $query
+            ->selectSub(TicketEdit::ownRealForOuterTicket()->selectRaw('MAX(visible_edits.created_at)'), 'last_own_edit_at')
+            ->selectSub(TicketEdit::sharedForOuterTicket()->selectRaw('MAX(visible_edits.created_at)'), 'last_shared_edit_at')
+            ->selectSub(
+                TicketDateChange::query()
+                    ->selectRaw('MAX(ticket_date_changes.created_at)')
+                    ->whereColumn('ticket_date_changes.ticket_id', 'tickets.id')
+                    ->toBase(),
+                'last_date_change_at',
+            );
     }
 
     /**
-     * Fecha de la última actividad registrada del boleto.
+     * Ordena por la "Última actividad" que calcula withLastActivity(): la
+     * mayor entre la eliminación, la última reprogramación y la última
+     * edición visible. Compara los alias ya calculados, así cada subconsulta
+     * corre una sola vez por boleto.
+     *
+     * "Mayor de varias fechas" con CASE: GREATEST no existe en SQLite y MAX
+     * con varios argumentos no existe en MySQL.
+     *
+     * @param  Builder<Ticket>  $query
+     * @return Builder<Ticket>
+     */
+    public function scopeOrderByLastActivity(Builder $query, string $direction = 'desc'): Builder
+    {
+        $direction = strtolower($direction) === 'asc' ? 'asc' : 'desc';
+
+        $dates = array_map(
+            fn (string $column): string => "COALESCE({$column}, '1970-01-01 00:00:00')",
+            ['tickets.deleted_at', 'last_date_change_at', 'last_own_edit_at', 'last_shared_edit_at'],
+        );
+
+        $cases = [];
+        foreach (array_slice($dates, 0, -1) as $index => $date) {
+            $rest = array_slice($dates, $index + 1);
+            $conditions = implode(' AND ', array_map(fn (string $other): string => "{$date} >= {$other}", $rest));
+            $cases[] = "WHEN {$conditions} THEN {$date}";
+        }
+
+        return $query->orderByRaw('CASE '.implode(' ', $cases).' ELSE '.end($dates)." END {$direction}");
+    }
+
+    /**
+     * Fecha de la última edición visible del boleto, sin contar la conversión
+     * de precio. Si la consulta trajo las fechas de withLastActivity() las
+     * usa; si no, las calcula. null si no tiene ediciones visibles.
+     */
+    public function lastVisibleEditAt(): ?\Illuminate\Support\Carbon
+    {
+        $attributes = $this->getAttributes();
+
+        if (array_key_exists('last_own_edit_at', $attributes) || array_key_exists('last_shared_edit_at', $attributes)) {
+            return collect([$attributes['last_own_edit_at'] ?? null, $attributes['last_shared_edit_at'] ?? null])
+                ->filter()
+                ->map(fn (mixed $value): \Illuminate\Support\Carbon => \Illuminate\Support\Carbon::parse($value))
+                ->max();
+        }
+
+        return $this->visibleEdits()
+            ->reject(fn (TicketEdit $edit): bool => $edit->isPriceSplit())
+            ->max('created_at');
+    }
+
+    /**
+     * Fecha de la última actividad registrada del boleto: eliminación,
+     * reprogramación o edición visible (sin la conversión de precio).
      */
     public function getUltimaActividadAttribute(): ?\Illuminate\Support\Carbon
     {
         $dates = collect([
             $this->deleted_at,
             $this->dateChanges->max('created_at'),
-            $this->edits->max('created_at'),
-        ])->filter();
+            $this->lastVisibleEditAt(),
+        ])->filter()->map(fn (mixed $value): \Illuminate\Support\Carbon => \Illuminate\Support\Carbon::parse($value));
 
         return $dates->isEmpty() ? null : $dates->max();
     }

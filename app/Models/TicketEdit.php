@@ -39,6 +39,13 @@ class TicketEdit extends Model
     public const FIELD_PRICE = 'price';
 
     /**
+     * Motivo con el que el reparto automático de precios (tickets:repartir-precios)
+     * registró cada cambio de precio. Es lo único que distingue la conversión:
+     * el usuario a cuyo nombre quedó también hace ediciones reales.
+     */
+    public const PRICE_SPLIT_REASON = 'Reparto automático: el precio del pasaje de ida y vuelta se repartió entre la ida y la vuelta.';
+
+    /**
      * Campos que viven en el pasajero, no en el boleto: la ida y la vuelta de
      * una venta comparten pasajero, así que editarlos desde un boleto cambia
      * también el otro. `travels_with_child` queda fuera: es una marca de cada
@@ -65,6 +72,16 @@ class TicketEdit extends Model
         'user_id',
     ];
 
+    /**
+     * ¿Es el cambio de precio que dejó el reparto automático? Solo se muestra
+     * en el historial si el boleto tiene además otra edición visible.
+     */
+    public function isPriceSplit(): bool
+    {
+        return $this->field === self::FIELD_PRICE
+            && $this->reason === self::PRICE_SPLIT_REASON;
+    }
+
     public function ticket(): BelongsTo
     {
         return $this->belongsTo(Ticket::class);
@@ -80,11 +97,14 @@ class TicketEdit extends Model
      * los cambios de datos del pasajero hechos desde otro boleto del mismo
      * pasajero en la misma venta (su ida o su vuelta), aunque esté eliminado.
      *
+     * La conversión del reparto automático de precios solo se incluye si hay
+     * además otra edición visible: sola, el boleto no tiene historial.
+     *
      * @return Collection<int, TicketEdit>
      */
     public static function visibleFor(Ticket $ticket): Collection
     {
-        return static::query()
+        $edits = static::query()
             ->with('user')
             ->where(fn (Builder $query) => $query
                 ->where('ticket_id', $ticket->id)
@@ -97,24 +117,61 @@ class TicketEdit extends Model
             ->orderBy('created_at')
             ->orderBy('id')
             ->get();
+
+        return $edits->contains(fn (TicketEdit $edit): bool => ! $edit->isPriceSplit())
+            ? $edits
+            : $edits->take(0);
     }
 
     /**
-     * Misma regla que visibleFor(), como subconsulta correlacionada con la
-     * tabla `tickets` de la consulta exterior: para listas y filtros de la
-     * Auditoría sin cargar ediciones por fila.
+     * Ediciones propias del boleto de la consulta exterior (`tickets`), sin la
+     * conversión de precio, como subconsulta correlacionada con alias
+     * `visible_edits`. Usa el índice (ticket_id, created_at).
+     *
+     * Junto con sharedForOuterTicket() arma la misma regla que visibleFor()
+     * para listas y filtros de la Auditoría, sin cargar ediciones por fila.
+     * Van separadas (y no con un OR) para que cada una use sus índices.
      */
-    public static function visibleForOuterTicket(): QueryBuilder
+    public static function ownRealForOuterTicket(): QueryBuilder
+    {
+        return static::query()
+            ->from('ticket_edits as visible_edits')
+            ->whereColumn('visible_edits.ticket_id', 'tickets.id')
+            ->whereRaw("NOT (visible_edits.field = ? AND COALESCE(visible_edits.reason, '') = ?)", [
+                self::FIELD_PRICE,
+                self::PRICE_SPLIT_REASON,
+            ])
+            ->toBase();
+    }
+
+    /**
+     * Ediciones de datos del pasajero hechas desde otro boleto del mismo
+     * pasajero en la misma venta (su ida o su vuelta), correlacionadas con
+     * `tickets`. Nunca incluye la conversión: el precio no es del pasajero.
+     */
+    public static function sharedForOuterTicket(): QueryBuilder
     {
         return static::query()
             ->from('ticket_edits as visible_edits')
             ->join('tickets as edited_tickets', 'edited_tickets.id', '=', 'visible_edits.ticket_id')
-            ->where(fn (Builder $query) => $query
-                ->whereColumn('visible_edits.ticket_id', 'tickets.id')
-                ->orWhere(fn (Builder $shared) => $shared
-                    ->whereIn('visible_edits.field', self::PASSENGER_FIELDS)
-                    ->whereColumn('edited_tickets.passenger_id', 'tickets.passenger_id')
-                    ->whereColumn('edited_tickets.sale_id', 'tickets.sale_id')))
+            ->whereColumn('edited_tickets.passenger_id', 'tickets.passenger_id')
+            ->whereColumn('edited_tickets.sale_id', 'tickets.sale_id')
+            ->whereColumn('edited_tickets.id', '<>', 'tickets.id')
+            ->whereIn('visible_edits.field', self::PASSENGER_FIELDS)
+            ->toBase();
+    }
+
+    /**
+     * Conversiones de precio propias del boleto de la consulta exterior.
+     * Solo cuentan si el boleto tiene además otra edición visible.
+     */
+    public static function ownPriceSplitForOuterTicket(): QueryBuilder
+    {
+        return static::query()
+            ->from('ticket_edits as visible_edits')
+            ->whereColumn('visible_edits.ticket_id', 'tickets.id')
+            ->where('visible_edits.field', self::FIELD_PRICE)
+            ->where('visible_edits.reason', self::PRICE_SPLIT_REASON)
             ->toBase();
     }
 }

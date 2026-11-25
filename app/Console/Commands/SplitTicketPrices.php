@@ -38,7 +38,7 @@ class SplitTicketPrices extends Command
     /** Usuario a cuyo nombre queda el reparto en el historial (el Super Administrador). */
     public const SYSTEM_USER_ID = 1;
 
-    public const REASON = 'Reparto automático: el precio del pasaje de ida y vuelta se repartió entre la ida y la vuelta.';
+    public const REASON = TicketEdit::PRICE_SPLIT_REASON;
 
     /** Motivos de exclusión, con el texto del informe. */
     private const EXCLUSIONS = [

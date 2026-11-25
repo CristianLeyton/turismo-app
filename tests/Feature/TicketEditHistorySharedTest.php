@@ -135,6 +135,55 @@ class TicketEditHistorySharedTest extends TestCase
         $this->assertContains('child_dni', $this->fields($this->outbound->fresh()));
     }
 
+    // ====================== Conversión de precio ======================
+
+    public function test_un_boleto_con_solo_la_conversion_no_tiene_historial(): void
+    {
+        $this->convert($this->otherSale);
+
+        $this->assertSame([], $this->fields($this->otherSale->fresh()));
+    }
+
+    public function test_ver_boleto_con_solo_la_conversion_no_muestra_historial(): void
+    {
+        Permissions::syncToDatabase();
+        $this->actingAs(User::factory()->superAdmin()->create());
+        $this->convert($this->otherSale);
+
+        $this->get(TicketResource::getUrl('view', ['record' => $this->otherSale]))
+            ->assertOk()
+            ->assertDontSee('Historial de ediciones')
+            ->assertDontSee('Reparto automático');
+    }
+
+    public function test_la_conversion_se_ve_junto_a_otra_edicion(): void
+    {
+        $this->convert($this->otherSale);
+        $this->edit($this->otherSale, 'dni', '92706221', '30111222');
+
+        $this->assertEqualsCanonicalizing(['price', 'dni'], $this->fields($this->otherSale->fresh()));
+    }
+
+    public function test_la_conversion_de_la_ida_se_ve_con_el_nombre_corregido_desde_la_vuelta(): void
+    {
+        TicketEdit::query()->delete();
+        $this->convert($this->outbound);
+        $this->edit($this->return, 'first_name', 'victor haguin', 'maximo');
+
+        $this->assertEqualsCanonicalizing(['price', 'first_name'], $this->fields($this->outbound->fresh()));
+    }
+
+    public function test_el_detalle_de_un_boleto_eliminado_con_solo_la_conversion_no_la_muestra(): void
+    {
+        $this->convert($this->otherSale);
+        $this->otherSale->delete();
+
+        $html = view('filament.resources.ticket-audit.ticket-audit-detail', ['ticket' => Ticket::withTrashed()->find($this->otherSale->id)])->render();
+
+        $this->assertStringNotContainsString('Reparto automático', $html);
+        $this->assertStringContainsString('Este boleto no tiene ediciones registradas.', $html);
+    }
+
     // ====================== Origen de cada edición ======================
 
     public function test_las_ediciones_compartidas_indican_desde_que_boleto_se_hicieron(): void
@@ -338,6 +387,22 @@ class TicketEditHistorySharedTest extends TestCase
             'old_value' => $old,
             'new_value' => $new,
             'user_id' => ($user ?? $this->editor)->id,
+        ]);
+    }
+
+    /**
+     * Cambio de precio como lo deja el reparto automático (tickets:repartir-precios).
+     */
+    private function convert(Ticket $ticket): void
+    {
+        TicketEdit::create([
+            'ticket_id' => $ticket->id,
+            'field' => TicketEdit::FIELD_PRICE,
+            'field_label' => 'Precio',
+            'old_value' => '70000',
+            'new_value' => '35000',
+            'reason' => TicketEdit::PRICE_SPLIT_REASON,
+            'user_id' => $this->editor->id,
         ]);
     }
 

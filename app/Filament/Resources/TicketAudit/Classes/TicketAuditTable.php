@@ -9,7 +9,6 @@ use App\Models\Ticket;
 use App\Models\TicketDateChange;
 use App\Models\TicketEdit;
 use App\Models\User;
-use Carbon\CarbonInterface;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\DatePicker;
@@ -67,12 +66,11 @@ class TicketAuditTable
                         'deletedBy',
                         'dateChanges.user',
                         'dateChanges.client',
-                        'edits.user',
                     ])
-                    ->withCount(['dateChanges', 'edits'])
-                    // Incluye las ediciones del pasajero hechas desde su ida
-                    // o su vuelta, para el estado y la última actividad.
-                    ->withLastVisibleEditAt();
+                    // Fechas de la última actividad calculadas en la misma
+                    // consulta (incluye las ediciones del pasajero hechas
+                    // desde su ida o su vuelta), para el estado y el orden.
+                    ->withLastActivity();
             })
             ->columns([
                 TextColumn::make('id')
@@ -113,30 +111,7 @@ class TicketAuditTable
                     ->badge()
                     ->color('info')
                     ->sortable(
-                        query: function (Builder $query, string $direction): Builder {
-                            // "Mayor de tres fechas" en SQL portable: ni
-                            // GREATEST (existe en MySQL, no en SQLite viejo)
-                            // ni MAX multi-arg (funcionaba en MySQL < 8.0.13,
-                            // hoy da error 1064) sirven en ambos motores. El
-                            // CASE WHEN funciona igual en MySQL y SQLite.
-                            $eliminado = "COALESCE(tickets.deleted_at, '1970-01-01 00:00:00')";
-                            $reprogramado = "COALESCE((SELECT MAX(ticket_date_changes.created_at) FROM ticket_date_changes WHERE ticket_date_changes.ticket_id = tickets.id), '1970-01-01 00:00:00')";
-                            // Última edición visible (propias y del pasajero desde
-                            // su ida o su vuelta): misma regla que el historial.
-                            $lastEdit = TicketEdit::visibleForOuterTicket()->selectRaw('MAX(visible_edits.created_at)');
-                            $editado = "COALESCE(({$lastEdit->toSql()}), '1970-01-01 00:00:00')";
-
-                            // $editado aparece tres veces en el CASE: sus bindings también.
-                            $bindings = [...$lastEdit->getBindings(), ...$lastEdit->getBindings(), ...$lastEdit->getBindings()];
-
-                            return $query->orderByRaw("
-                                CASE
-                                    WHEN {$eliminado} >= {$reprogramado} AND {$eliminado} >= {$editado} THEN {$eliminado}
-                                    WHEN {$reprogramado} >= {$editado} THEN {$reprogramado}
-                                    ELSE {$editado}
-                                END {$direction}
-                            ", $bindings);
-                        }
+                        query: fn (Builder $query, string $direction): Builder => $query->orderByLastActivity($direction),
                     )
                     ->visibleFrom('md'),
 
@@ -304,14 +279,7 @@ class TicketAuditTable
      */
     public static function ultimaActividad(Ticket $record): ?Carbon
     {
-        return collect([
-            $record->deleted_at,
-            $record->dateChanges->max('created_at'),
-            self::lastVisibleEditAt($record),
-        ])
-            ->filter()
-            ->map(fn ($value) => $value instanceof CarbonInterface ? $value : Carbon::parse($value))
-            ->max();
+        return $record->ultima_actividad;
     }
 
     /**
@@ -413,17 +381,12 @@ class TicketAuditTable
 
     /**
      * Fecha de la última edición visible del boleto (propias y del pasajero
-     * desde su ida o su vuelta). La tabla la trae calculada en su consulta
-     * (`last_visible_edit_at`); si el registro llegó por otro camino, se
-     * calcula acá.
+     * desde su ida o su vuelta), sin contar la conversión de precio. null si
+     * no tiene ediciones visibles.
      */
-    public static function lastVisibleEditAt(Ticket $record): mixed
+    public static function lastVisibleEditAt(Ticket $record): ?Carbon
     {
-        if (array_key_exists('last_visible_edit_at', $record->getAttributes())) {
-            return $record->getAttribute('last_visible_edit_at');
-        }
-
-        return $record->visibleEdits()->max('created_at');
+        return $record->lastVisibleEditAt();
     }
 
     /**
@@ -439,9 +402,10 @@ class TicketAuditTable
             $eventos->push(['at' => $at, 'label' => 'Reprogramado']);
         }
 
-        if ($record->edits->isNotEmpty()) {
-            $at = $record->edits->max('created_at');
-            $eventos->push(['at' => $at, 'label' => 'Editado']);
+        $lastEditAt = $record->lastVisibleEditAt();
+
+        if ($lastEditAt !== null) {
+            $eventos->push(['at' => $lastEditAt, 'label' => 'Editado']);
         }
 
         if ($record->trashed() && $record->deleted_at) {

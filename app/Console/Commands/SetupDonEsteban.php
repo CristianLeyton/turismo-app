@@ -340,13 +340,13 @@ class SetupDonEsteban extends Command
         foreach ($floor1 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout['row'], 'column' => $layout['column'],
-                'position' => $layout['column'] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout['column'] < 2 ? 'left' : 'right',
             ]);
         }
         foreach ($floor2 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout[0], 'column' => $layout[1],
-                'position' => $layout[1] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout[1] < 2 ? 'left' : 'right',
             ]);
         }
         $this->info('  ✓ Layout de asientos 60 plazas aplicado.');

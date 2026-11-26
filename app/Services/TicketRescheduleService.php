@@ -3,18 +3,24 @@
 namespace App\Services;
 
 use App\Exceptions\DuplicatePassengerOnTripException;
+use App\Filament\Resources\Tickets\Pages\EditTicket\EditTicketForm;
 use App\Models\Bus;
 use App\Models\Clients;
+use App\Models\PaymentMethod;
 use App\Models\Schedule;
 use App\Models\Seat;
+use App\Models\SeatClass;
 use App\Models\SeatReservation;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\TicketDateChange;
+use App\Models\TicketEdit;
 use App\Models\Trip;
+use App\Support\FixedTicketPrice;
 use App\Support\SeatConflict;
 use App\Support\ServiceDays;
 use App\Support\TripPassengerConflicts;
+use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -44,6 +50,9 @@ use Illuminate\Validation\ValidationException;
 class TicketRescheduleService
 {
     public const SCOPES = ['outbound', 'both'];
+
+    /** Motivo del historial cuando el personal cambia un boleto de clase al reprogramar. */
+    public const CLASS_CHANGE_REASON = 'Cambio de clase al reprogramar.';
 
     /**
      * Si el parámetro de configuración lo exige, verifica la contraseña del
@@ -399,11 +408,23 @@ class TicketRescheduleService
             ]);
         }
 
+        // ---- Clase de los asientos nuevos ----
+        $classChanges = $this->resolveClassChanges(
+            $ticket,
+            $data,
+            $isReturnLegTicket ? [] : [[$ticket, $newOutboundSeat, 'seat_id']],
+            $hasReturnMove
+                ? [[$isReturnLegTicket ? $ticket : $this->findReturnLegTicket($ticket), $newReturnSeat, $isReturnLegTicket ? 'seat_id' : 'return_seat_id']]
+                : [],
+            $actorId,
+            $clientId,
+        );
+
         // ---- Transacción ----
         $changes = [];
 
         try {
-            $result = DB::transaction(function () use ($ticket, $actorId, $clientId, $newOutboundTrip, $newOutboundSeat, $newReturnTrip, $newReturnSeat, $hasReturnMove, $isReturnLegTicket, &$changes) {
+            $result = DB::transaction(function () use ($ticket, $actorId, $clientId, $newOutboundTrip, $newOutboundSeat, $newReturnTrip, $newReturnSeat, $hasReturnMove, $isReturnLegTicket, $classChanges, &$changes) {
                 $mainTicket = $ticket->fresh();
                 if (! $mainTicket || $mainTicket->trashed()) {
                     throw ValidationException::withMessages(['ticket' => 'El boleto fue eliminado mientras se procesaba el cambio.']);
@@ -542,6 +563,11 @@ class TicketRescheduleService
                 foreach ($changes as $change) {
                     TicketDateChange::create($change + ['kind' => TicketDateChange::KIND_RESCHEDULE] + $this->actorAttributes($actorId, $clientId));
                 }
+
+                // 4.b) Clase del asiento nuevo: la registra el boleto y, si el
+                // personal cambió de clase, el precio nuevo queda en el
+                // historial y en el total de la venta.
+                $this->applyClassChanges($classChanges);
 
                 // 5) Liberar reservas temporales de esta sesión (asientos elegidos en el selector)
                 SeatReservation::releaseBySession(session()->getId());
@@ -739,6 +765,166 @@ class TicketRescheduleService
                 $field => 'El horario elegido no corresponde al colectivo del boleto.',
             ]);
         }
+    }
+
+    /**
+     * Qué pasa con la clase de cada tramo que cambia de asiento:
+     * - sin clase registrada (vendido antes de las clases o en un colectivo
+     *   sin clases): se mueve libre y sigue sin clase;
+     * - libre de restricción (a mano o con su clase borrada): registra la
+     *   clase del asiento nuevo, sin cambiar de precio;
+     * - "fijo" con clase registrada: solo a un asiento de su clase, salvo que
+     *   el personal pida "Cambiar de clase" (nunca el cliente). Ahí toma el
+     *   precio de la clase nueva y, si se eligió, otro método de pago.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<array{0: ?Ticket, 1: ?Seat, 2: string}>  $outboundLegs  Boleto del tramo, asiento nuevo y campo del error.
+     * @param  list<array{0: ?Ticket, 1: ?Seat, 2: string}>  $returnLegs
+     * @return list<array{ticket: Ticket, attributes: array<string, mixed>, edits: list<array{0: string, 1: ?string, 2: ?string}>, user_id: ?int}>
+     */
+    private function resolveClassChanges(Ticket $ticket, array $data, array $outboundLegs, array $returnLegs, ?int $actorId, ?int $clientId): array
+    {
+        $classChanges = [];
+        $changeClass = $clientId === null && (bool) ($data['change_class'] ?? false);
+
+        foreach ([...$outboundLegs, ...$returnLegs] as [$legTicket, $seat, $field]) {
+            if (! $legTicket instanceof Ticket || ! $seat instanceof Seat || ! $legTicket->hasRegisteredSeatClass()) {
+                continue;
+            }
+
+            $seat->loadMissing('seatClass');
+            $newClassName = $seat->seatClass?->name ?? SeatClass::BASE_NAME;
+            $restriction = $legTicket->seatClassRestriction();
+            $seatKey = $seat->seat_class_id !== null ? (string) $seat->seat_class_id : 'normal';
+
+            if ($restriction === null) {
+                if ($legTicket->seat_class_name !== $newClassName || (int) $legTicket->seat_class_id !== (int) $seat->seat_class_id) {
+                    $classChanges[] = [
+                        'ticket' => $legTicket,
+                        'attributes' => ['seat_class_id' => $seat->seat_class_id, 'seat_class_name' => $newClassName],
+                        'edits' => [],
+                        'user_id' => $actorId,
+                    ];
+                }
+
+                continue;
+            }
+
+            if ($restriction === $seatKey) {
+                continue;
+            }
+
+            if (! $changeClass) {
+                throw ValidationException::withMessages([
+                    $field => $clientId !== null
+                        ? "El asiento {$seat->seat_number} no es de la clase de tu boleto ({$legTicket->seat_class_name}). Elegí un asiento de {$legTicket->seat_class_name}."
+                        : "El asiento {$seat->seat_number} es de {$newClassName} y el boleto es de {$legTicket->seat_class_name}. Elegí un asiento de {$legTicket->seat_class_name} o usá \"Cambiar de clase\".",
+                ]);
+            }
+
+            $quote = self::classChangeQuote($legTicket, $seat);
+
+            if ($quote['to_price'] === null) {
+                throw ValidationException::withMessages([
+                    $field => "Falta el precio de {$newClassName}. Pedile a un administrador que lo cargue.",
+                ]);
+            }
+
+            $attributes = [
+                'seat_class_id' => $seat->seat_class_id,
+                'seat_class_name' => $newClassName,
+                'seat_class_price' => $quote['to_class_price'],
+                'price' => $quote['to_price'],
+            ];
+            $edits = [
+                [TicketEdit::FIELD_PRICE, self::plainAmount((float) $legTicket->price), self::plainAmount((float) $quote['to_price'])],
+                [TicketEdit::FIELD_SEAT_CLASS, $legTicket->seat_class_name, $newClassName],
+            ];
+
+            $paymentMethod = filled($data['payment_method'] ?? null) ? (string) $data['payment_method'] : null;
+
+            if ($paymentMethod !== null && $paymentMethod !== (string) $legTicket->payment_method) {
+                if (! PaymentMethod::query()->where('code', $paymentMethod)->exists()) {
+                    throw ValidationException::withMessages(['payment_method' => 'Elegí un método de pago válido.']);
+                }
+
+                $attributes['payment_method'] = $paymentMethod;
+                $edits[] = [TicketEdit::FIELD_PAYMENT_METHOD, $legTicket->payment_method, $paymentMethod];
+            }
+
+            $classChanges[] = ['ticket' => $legTicket, 'attributes' => $attributes, 'edits' => $edits, 'user_id' => $actorId];
+        }
+
+        return $classChanges;
+    }
+
+    /**
+     * Cuánto pasaría a valer un boleto en el asiento de otra clase: el precio
+     * de esa clase en el período vigente el día de la venta (si ya no está,
+     * en el de hoy) más el seguro registrado si viaja con un menor. Así el
+     * pasajero paga solo la diferencia entre clases, no el aumento de la
+     * grilla desde su compra. `to_price` null: la clase no tiene precio.
+     *
+     * @return array{from_name: string, from_price: float, to_name: string, to_class_price: ?int, to_price: ?int}
+     */
+    public static function classChangeQuote(Ticket $ticket, Seat $seat): array
+    {
+        $seat->loadMissing('seatClass');
+        $classId = $seat->seat_class_id;
+        $soldAt = $ticket->sale?->sale_date ?? $ticket->sale?->created_at ?? $ticket->created_at ?? now();
+
+        $classPrice = FixedTicketPrice::classPrice($classId, FixedTicketPrice::periodFor(Carbon::parse($soldAt)))
+            ?? FixedTicketPrice::classPrice($classId, FixedTicketPrice::periodFor(today()));
+
+        return [
+            'from_name' => (string) ($ticket->seat_class_name ?? SeatClass::BASE_NAME),
+            'from_price' => (float) $ticket->price,
+            'to_name' => $seat->seatClass?->name ?? SeatClass::BASE_NAME,
+            'to_class_price' => $classPrice,
+            'to_price' => $classPrice === null ? null : $classPrice + ($ticket->travels_with_child ? (int) $ticket->child_insurance : 0),
+        ];
+    }
+
+    /**
+     * Guarda la clase nueva de cada tramo y, en un cambio de clase, el
+     * precio en el historial y el total de las ventas tocadas.
+     *
+     * @param  list<array{ticket: Ticket, attributes: array<string, mixed>, edits: list<array{0: string, 1: ?string, 2: ?string}>, user_id: ?int}>  $classChanges
+     */
+    private function applyClassChanges(array $classChanges): void
+    {
+        $sales = [];
+
+        foreach ($classChanges as $change) {
+            $legTicket = Ticket::query()->lockForUpdate()->findOrFail($change['ticket']->id);
+            $legTicket->forceFill($change['attributes'])->save();
+
+            foreach ($change['edits'] as [$field, $old, $new]) {
+                TicketEdit::create([
+                    'ticket_id' => $legTicket->id,
+                    'field' => $field,
+                    'field_label' => EditTicketForm::fieldLabel($field),
+                    'old_value' => $old,
+                    'new_value' => $new,
+                    'reason' => self::CLASS_CHANGE_REASON,
+                    'user_id' => $change['user_id'],
+                ]);
+            }
+
+            if (array_key_exists('price', $change['attributes']) && $legTicket->sale) {
+                $sales[$legTicket->sale->id] = $legTicket->sale;
+            }
+        }
+
+        foreach ($sales as $sale) {
+            $sale->recalculateTotal();
+        }
+    }
+
+    /** Monto como lo guarda el historial: sin ".0" si es entero, con centavos si los tiene. */
+    private static function plainAmount(float $amount): string
+    {
+        return fmod($amount, 1.0) === 0.0 ? (string) (int) $amount : (string) $amount;
     }
 
     /**

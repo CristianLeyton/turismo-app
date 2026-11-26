@@ -452,6 +452,7 @@ class Trip extends Model
         $allSeats = Seat::query()
             ->where('bus_id', $this->bus_id)
             ->where('is_active', true)
+            ->with('seatClass')
             ->orderBy('floor')
             ->orderBy('seat_number')
             ->get();
@@ -504,9 +505,12 @@ class Trip extends Model
                 'row' => $row ?? 0,
                 'column' => $column ?? 0,
                 'position' => $position ?? 'normal',
-                'seat_type' => $seat->seat_type ?? 'normal',
                 'is_occupied' => in_array($seat->id, $occupiedSeatIds),
                 'is_available' => ! in_array($seat->id, $occupiedSeatIds),
+                // Clase del asiento (null = "Normal"), para marcarla en el selector.
+                'seat_class_id' => $seat->seat_class_id,
+                'seat_class_name' => $seat->seatClass?->name,
+                'seat_class_color' => $seat->seatClass?->color,
             ];
         }
 
@@ -705,6 +709,8 @@ class Trip extends Model
                         'phone' => $ticket->passenger->phone_number ?? 'N/A',
                         'phone_e164' => WhatsAppShare::normalizePhone($ticket->passenger->phone_number),
                         'seat_number' => $ticket->seat?->seat_number ?? 'N/A',
+                        // Clase registrada para mostrar al lado del asiento ("14 · Planta baja").
+                        'seat_class' => $ticket->seatClassLabel(),
                         'price' => $ticket->price,
                         // Solo en la fila del adulto: el menor y la mascota
                         // son del mismo boleto y no la repiten.

@@ -25,7 +25,7 @@
                     <td>{{ $passenger['name'] }}</td>
                     <td>{{ $passenger['dni'] == 'N/A' ? '-' : $passenger['dni'] }}</td>
                     <td>{{ $passenger['phone'] == 'N/A' ? '-' : $passenger['phone'] }}</td>
-                    <td>{{ is_numeric($passenger['seat_number']) ? $passenger['seat_number'] : 'No ocupa' }}</td>
+                    <td>{{ is_numeric($passenger['seat_number']) ? \App\Models\Ticket::seatWithClass($passenger['seat_number'], $passenger['seat_class'] ?? null) : 'No ocupa' }}</td>
                     <td>{{ $passenger['type'] === 'adult' ? $passenger['origin'] : '' }}</td>
                     <td>{{ $passenger['type'] === 'adult' ? $passenger['destination'] : '' }}</td>
                     <td>

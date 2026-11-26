@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\SeatClass;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Support\FixedTicketPrice;
@@ -55,8 +56,8 @@ class FixedTicketPriceTest extends TestCase
         $this->seasonPeriods();
 
         $this->assertSame([
-            ['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000],
-            ['desde' => '2026-12-02', 'boleto' => 160000, 'seguro' => 8000],
+            ['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000, 'clases' => []],
+            ['desde' => '2026-12-02', 'boleto' => 160000, 'seguro' => 8000, 'clases' => []],
         ], Setting::precioFijoPeriodos());
     }
 
@@ -73,7 +74,7 @@ class FixedTicketPriceTest extends TestCase
         ]));
 
         $this->assertSame([
-            ['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000],
+            ['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000, 'clases' => []],
         ], Setting::precioFijoPeriodos());
     }
 
@@ -247,13 +248,13 @@ class FixedTicketPriceTest extends TestCase
         $this->configureFixedPrice(true, 5000, 800);
         $before = FixedTicketPrice::snapshot();
 
-        $this->assertSame('1|5000|800', $before);
+        $this->assertSame('1|5000|800|', $before);
 
         $this->configureFixedPrice(true, 6000, 800);
         $this->assertNotSame($before, FixedTicketPrice::snapshot());
 
         Setting::set(Setting::PRECIO_FIJO_ACTIVO, '0');
-        $this->assertSame('0|6000|800', FixedTicketPrice::snapshot());
+        $this->assertSame('0|6000|800|', FixedTicketPrice::snapshot());
     }
 
     public function test_la_fotografia_cambia_al_cruzar_la_medianoche_a_otro_periodo(): void
@@ -265,8 +266,8 @@ class FixedTicketPriceTest extends TestCase
 
         $this->travelTo(Carbon::parse('2026-12-02 00:05'));
 
-        $this->assertSame('1|70000|5000', $before);
-        $this->assertSame('1|160000|8000', FixedTicketPrice::snapshot());
+        $this->assertSame('1|70000|5000|', $before);
+        $this->assertSame('1|160000|8000|', FixedTicketPrice::snapshot());
     }
 
     public function test_la_fotografia_no_cambia_al_cruzar_la_medianoche_en_el_mismo_periodo(): void
@@ -309,5 +310,149 @@ class FixedTicketPriceTest extends TestCase
             ['price_mode' => Ticket::PRICE_MODE_MANUAL, 'child_insurance' => null],
             FixedTicketPrice::pricingAttributes(),
         );
+    }
+
+    // ====================== Clases de asiento ======================
+
+    /**
+     * Período de hoy con boleto 16000, seguro 6000 y "Planta alta" 14000 /
+     * "Planta baja" 18000.
+     *
+     * @return array{alta: SeatClass, baja: SeatClass}
+     */
+    private function twoClassPeriod(): array
+    {
+        $alta = SeatClass::factory()->create(['name' => 'Planta alta']);
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+
+        Setting::set(Setting::PRECIO_FIJO_ACTIVO, '1');
+        $this->setFixedPricePeriods([
+            ['desde' => today()->format('Y-m-d'), 'boleto' => 16000, 'seguro' => 6000, 'clases' => [$alta->id => 14000, $baja->id => 18000]],
+        ]);
+
+        return ['alta' => $alta, 'baja' => $baja];
+    }
+
+    public function test_un_periodo_sin_clases_se_lee_y_cobra_igual_que_antes(): void
+    {
+        $this->configureFixedPrice(true, 5000, 800);
+
+        $period = FixedTicketPrice::periodFor(today());
+
+        $this->assertSame([], $period['clases']);
+        $this->assertSame(5000, FixedTicketPrice::forLeg(null, false));
+        $this->assertSame(5800, FixedTicketPrice::forLeg(null, true));
+        $this->assertSame(11600, FixedTicketPrice::forPassage(true, true));
+        $this->assertSame([5800.0, 5800.0], FixedTicketPrice::split(FixedTicketPrice::forPassage(true, true), 2));
+    }
+
+    public function test_cada_clase_cobra_su_precio_completo_mas_el_seguro(): void
+    {
+        ['alta' => $alta, 'baja' => $baja] = $this->twoClassPeriod();
+
+        $this->assertSame(16000, FixedTicketPrice::forLeg(null, false));
+        $this->assertSame(14000, FixedTicketPrice::forLeg($alta->id, false));
+        $this->assertSame(24000, FixedTicketPrice::forLeg($baja->id, true));
+        $this->assertSame(18000, FixedTicketPrice::classPrice($baja->id, FixedTicketPrice::periodFor(today())));
+    }
+
+    public function test_ida_y_vuelta_en_clases_distintas_con_menor(): void
+    {
+        ['alta' => $alta, 'baja' => $baja] = $this->twoClassPeriod();
+        $snapshot = FixedTicketPrice::snapshot();
+
+        $this->assertSame(20000, FixedTicketPrice::legFromSnapshot($snapshot, $alta->id, true));
+        $this->assertSame(24000, FixedTicketPrice::legFromSnapshot($snapshot, $baja->id, true));
+        $this->assertSame(44000, FixedTicketPrice::passageFromSnapshot($snapshot, true, [$alta->id, $baja->id]));
+    }
+
+    public function test_una_clase_sin_precio_no_tiene_precio(): void
+    {
+        ['alta' => $alta] = $this->twoClassPeriod();
+        $cama = SeatClass::factory()->create(['name' => 'Cama']);
+
+        $this->assertNull(FixedTicketPrice::forLeg($cama->id, false));
+        $this->assertNull(FixedTicketPrice::passageFromSnapshot(FixedTicketPrice::snapshot(), false, [$alta->id, $cama->id]));
+        $this->assertSame([$cama->id], FixedTicketPrice::classesWithoutPrice([$alta->id, $cama->id]));
+    }
+
+    public function test_se_ignoran_los_precios_de_clases_borradas_y_los_montos_invalidos(): void
+    {
+        ['alta' => $alta, 'baja' => $baja] = $this->twoClassPeriod();
+        $this->setFixedPricePeriods([
+            ['desde' => today()->format('Y-m-d'), 'boleto' => 16000, 'seguro' => 6000, 'clases' => [$alta->id => '14000', $baja->id => '18000.5', 999 => 5000]],
+        ]);
+
+        $this->assertSame([$alta->id => 14000], FixedTicketPrice::periodFor(today())['clases']);
+
+        $alta->delete();
+
+        $this->assertSame([], FixedTicketPrice::periodFor(today())['clases']);
+    }
+
+    public function test_la_fotografia_incluye_las_clases_y_se_leen_los_dos_formatos(): void
+    {
+        ['alta' => $alta, 'baja' => $baja] = $this->twoClassPeriod();
+        [$first, $second] = $alta->id < $baja->id ? [$alta, $baja] : [$baja, $alta];
+        $prices = [$alta->id => 14000, $baja->id => 18000];
+
+        $this->assertSame("1|16000|6000|{$first->id}:{$prices[$first->id]},{$second->id}:{$prices[$second->id]}", FixedTicketPrice::snapshot());
+        $this->assertSame(
+            ['activo' => true, 'boleto' => 5000, 'seguro' => 800, 'clases' => []],
+            FixedTicketPrice::parseSnapshot('1|5000|800'),
+        );
+        $this->assertSame(5800, FixedTicketPrice::fromSnapshot('1|5000|800', true, false));
+        $this->assertNull(FixedTicketPrice::parseSnapshot('basura'));
+    }
+
+    public function test_la_fotografia_se_compara_por_montos(): void
+    {
+        ['alta' => $alta, 'baja' => $baja] = $this->twoClassPeriod();
+        $snapshot = FixedTicketPrice::snapshot();
+        $period = FixedTicketPrice::periodFor(today());
+
+        $this->assertTrue(FixedTicketPrice::snapshotMatchesCurrent($snapshot, [$alta->id, null]));
+
+        // Cambia una clase que la venta no usa: sigue coincidiendo.
+        $this->setFixedPricePeriods([array_merge($period, ['clases' => [$alta->id => 14000, $baja->id => 19000]])]);
+        $this->assertTrue(FixedTicketPrice::snapshotMatchesCurrent($snapshot, [$alta->id]));
+        $this->assertFalse(FixedTicketPrice::snapshotMatchesCurrent($snapshot, [$baja->id]));
+
+        // Cambia el seguro: no coincide aunque nadie viaje con menor, como antes.
+        $this->setFixedPricePeriods([array_merge($period, ['seguro' => 7000])]);
+        $this->assertFalse(FixedTicketPrice::snapshotMatchesCurrent($snapshot, [$alta->id]));
+    }
+
+    public function test_una_fotografia_vieja_sin_clases_coincide_si_no_cambio_nada(): void
+    {
+        $this->configureFixedPrice(true, 5000, 800);
+
+        $this->assertTrue(FixedTicketPrice::snapshotMatchesCurrent('1|5000|800', [null, null]));
+        $this->assertFalse(FixedTicketPrice::snapshotMatchesCurrent('1|6000|800', [null]));
+        $this->assertFalse(FixedTicketPrice::snapshotMatchesCurrent('0|5000|800', [null]));
+
+        Setting::set(Setting::PRECIO_FIJO_ACTIVO, '0');
+        $this->assertTrue(FixedTicketPrice::snapshotMatchesCurrent('0|1|1', [null]));
+    }
+
+    public function test_clases_sin_precio_cuentan_el_vigente_y_los_futuros_pero_no_los_pasados(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-25 10:00'));
+        $periods = [
+            'pasado' => ['desde' => '2026-11-01', 'clases' => []],
+            'vigente' => ['desde' => '2026-11-20', 'clases' => [7 => 18000]],
+            'futuro' => ['desde' => '2026-12-02', 'clases' => [7 => '']],
+        ];
+
+        $this->assertSame(['futuro' => [7]], FixedTicketPrice::missingClassPrices($periods, [7]));
+        $this->assertSame([], FixedTicketPrice::missingClassPrices($periods, []));
+    }
+
+    public function test_con_precio_fijo_apagado_ninguna_clase_falta_de_precio(): void
+    {
+        $cama = SeatClass::factory()->create(['name' => 'Cama']);
+        $this->configureFixedPrice(false, 5000, 800);
+
+        $this->assertSame([], FixedTicketPrice::classesWithoutPrice([$cama->id]));
     }
 }

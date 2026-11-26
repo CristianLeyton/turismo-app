@@ -3,24 +3,23 @@
 namespace Database\Seeders;
 
 use App\Models\Bus;
-use App\Models\Seat;
 use App\Models\BusLayoutArea;
+use App\Models\Seat;
 use Illuminate\Database\Seeder;
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 
 class SeatLayoutSeeder extends Seeder
 {
     /**
      * Run the database seeds.
-     * 
+     *
      * Este seeder asigna posiciones (row, column, position) a los asientos existentes
      * y crea áreas especiales como cafetera y baño.
-     * 
+     *
      * Layout estándar:
      * - 4 columnas por fila (2 izquierda, 2 derecha)
      * - Columnas 0,1 = izquierda | Columnas 2,3 = derecha
      * - Pasillo implícito entre columnas 1 y 2
-     * 
+     *
      * Áreas especiales:
      * - CAFETERA: primer piso, filas 5-7, columnas 1-2
      * - BAÑO: segundo piso (si existe), filas 1-2, columnas 0-1
@@ -31,6 +30,7 @@ class SeatLayoutSeeder extends Seeder
 
         if ($buses->isEmpty()) {
             $this->command->warn('No hay buses en la base de datos. Ejecute BusSeeder primero.');
+
             return;
         }
 
@@ -42,8 +42,8 @@ class SeatLayoutSeeder extends Seeder
         }
 
         $this->command->info('✓ Layout de asientos y áreas especiales creados exitosamente.');
-        $this->command->info('  Total asientos actualizados: ' . Seat::whereNotNull('row')->count());
-        $this->command->info('  Total áreas especiales: ' . BusLayoutArea::count());
+        $this->command->info('  Total asientos actualizados: '.Seat::whereNotNull('row')->count());
+        $this->command->info('  Total áreas especiales: '.BusLayoutArea::count());
     }
 
     /**
@@ -57,7 +57,7 @@ class SeatLayoutSeeder extends Seeder
             ->distinct()
             ->pluck('floor')
             ->filter()
-            ->map(fn($f) => (string)$f)
+            ->map(fn ($f) => (string) $f)
             ->sort()
             ->values();
 
@@ -82,10 +82,12 @@ class SeatLayoutSeeder extends Seeder
     {
         if ($bus->seat_count == 60 && $bus->floors >= 2) {
             $this->assignFloor1Layout60($bus);
+
             return;
         }
         if ($bus->seat_count == 55 && $bus->floors >= 2) {
             $this->assignFloor1Layout55($bus);
+
             return;
         }
         $this->assignStandardLayout($bus, '1');
@@ -124,7 +126,6 @@ class SeatLayoutSeeder extends Seeder
                     'row' => $layout['row'],
                     'column' => $layout['column'],
                     'position' => $layout['column'] < 2 ? 'left' : 'right',
-                    'seat_type' => 'normal',
                 ]);
             }
         }
@@ -175,12 +176,11 @@ class SeatLayoutSeeder extends Seeder
                     'row' => $layout['row'],
                     'column' => $layout['column'],
                     'position' => $position,
-                    'seat_type' => 'normal',
                 ]);
             }
         }
 
-        $this->command->info("  - Piso 1 (Bus {$bus->id}): " . count($floor1Layout) . " asientos según layout 55 plazas");
+        $this->command->info("  - Piso 1 (Bus {$bus->id}): ".count($floor1Layout).' asientos según layout 55 plazas');
     }
 
     /**
@@ -190,10 +190,12 @@ class SeatLayoutSeeder extends Seeder
     {
         if ($bus->seat_count == 60 && $bus->floors >= 2) {
             $this->assignFloor2Layout60($bus);
+
             return;
         }
         if ($bus->seat_count != 55 || $bus->floors < 2) {
             $this->assignStandardLayout($bus, '2');
+
             return;
         }
         $this->assignFloor2Layout55($bus);
@@ -282,7 +284,6 @@ class SeatLayoutSeeder extends Seeder
                     'row' => $layout['row'],
                     'column' => $layout['column'],
                     'position' => $layout['column'] < 2 ? 'left' : 'right',
-                    'seat_type' => 'normal',
                 ]);
             }
         }
@@ -382,11 +383,10 @@ class SeatLayoutSeeder extends Seeder
                     'row' => $layout['row'],
                     'column' => $layout['column'],
                     'position' => $layout['column'] < 2 ? 'left' : 'right',
-                    'seat_type' => 'normal',
                 ]);
             }
         }
-        $this->command->info("  - Piso 2 (Bus {$bus->id}): " . count($floor2Layout) . " asientos según layout 55 plazas");
+        $this->command->info("  - Piso 2 (Bus {$bus->id}): ".count($floor2Layout).' asientos según layout 55 plazas');
     }
 
     /**
@@ -417,7 +417,6 @@ class SeatLayoutSeeder extends Seeder
                 'row' => $currentRow,
                 'column' => $column,
                 'position' => $position,
-                'seat_type' => 'normal',
             ]);
 
             $seatIndex++;
@@ -457,7 +456,7 @@ class SeatLayoutSeeder extends Seeder
                     'span_columns' => 1,
                 ]);
             }
-            $this->command->info("  - Pasillo piso 1 creado (colectivo 60 plazas)");
+            $this->command->info('  - Pasillo piso 1 creado (colectivo 60 plazas)');
         }
         if ($is60SeatsTwoFloors && $floors >= 2) {
             // Piso 2 (arriba): pasillo columna 2, filas 1-13
@@ -500,7 +499,7 @@ class SeatLayoutSeeder extends Seeder
                 'span_rows' => 1,
                 'span_columns' => 2,
             ]);
-            $this->command->info("  - Pasillo y espacios E en piso 2 (colectivo 60 plazas)");
+            $this->command->info('  - Pasillo y espacios E en piso 2 (colectivo 60 plazas)');
         }
 
         // Colectivo 55 asientos (Unidad 2)
@@ -550,8 +549,8 @@ class SeatLayoutSeeder extends Seeder
                 'span_columns' => 1,
             ]);
 
-            $this->command->info("  - BAÑO, pasillo y espacio vacío creados en piso 1 (colectivo 55 plazas)");
-        } elseif ($floors >= 1 && !$is60SeatsTwoFloors) {
+            $this->command->info('  - BAÑO, pasillo y espacio vacío creados en piso 1 (colectivo 55 plazas)');
+        } elseif ($floors >= 1 && ! $is60SeatsTwoFloors) {
             // Otros colectivos (ni 55 ni 60), layout genérico con CAFETERA
             BusLayoutArea::create([
                 'bus_id' => $bus->id,
@@ -566,7 +565,7 @@ class SeatLayoutSeeder extends Seeder
                 'span_columns' => 2,
             ]);
 
-            $this->command->info("  - CAFETERA creada en piso 1 (filas 5-11, columnas 1-2)");
+            $this->command->info('  - CAFETERA creada en piso 1 (filas 5-11, columnas 1-2)');
         }
 
         // Segundo piso: áreas especiales para colectivos de 55 asientos y 2 pisos
@@ -631,8 +630,8 @@ class SeatLayoutSeeder extends Seeder
                 'span_columns' => 2,
             ]);
 
-            $this->command->info("  - Pasillo central, espacios vacíos y cafetería en piso 2 (colectivo 55 plazas)");
-        } elseif ($floors >= 2 && !$is55SeatsTwoFloors && !$is60SeatsTwoFloors) {
+            $this->command->info('  - Pasillo central, espacios vacíos y cafetería en piso 2 (colectivo 55 plazas)');
+        } elseif ($floors >= 2 && ! $is55SeatsTwoFloors && ! $is60SeatsTwoFloors) {
             // BAÑO en el segundo piso para otros colectivos (ni 55 ni 60)
             BusLayoutArea::create([
                 'bus_id' => $bus->id,
@@ -686,7 +685,7 @@ class SeatLayoutSeeder extends Seeder
                 'span_columns' => 2,
             ]);
 
-            $this->command->info("  - 4 bloques de BAÑO creados en piso 2");
+            $this->command->info('  - 4 bloques de BAÑO creados en piso 2');
         }
     }
 }

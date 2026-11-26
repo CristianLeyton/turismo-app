@@ -5,9 +5,12 @@ namespace App\Filament\Resources\Tickets\Pages;
 use App\Exceptions\DuplicatePassengerOnTripException;
 use App\Filament\Actions\TicketDeliveryAction;
 use App\Filament\Resources\Tickets\TicketResource;
+use App\Models\Bus;
 use App\Models\Passenger;
 use App\Models\PaymentMethod;
 use App\Models\Sale;
+use App\Models\Seat;
+use App\Models\SeatClass;
 use App\Models\SeatReservation;
 use App\Models\Setting;
 use App\Models\Ticket;
@@ -671,6 +674,7 @@ class CreateTicket extends CreateRecord
                         'origin_location_id' => $data['origin_location_id'],
                         'destination_location_id' => $data['destination_location_id'],
                         'price' => self::legPrice($data, $passengerData, 0),
+                        ...self::legClassAttributes($passengerData, 0),
                         'payment_method' => $passengerData['payment_method'] ?? null,
                     ] + $pricing;
                 }
@@ -738,6 +742,7 @@ class CreateTicket extends CreateRecord
                             'origin_location_id' => $data['destination_location_id'],
                             'destination_location_id' => $data['origin_location_id'],
                             'price' => self::legPrice($data, $passengerData, 1),
+                            ...self::legClassAttributes($passengerData, 1),
                             'payment_method' => $passengerData['payment_method'] ?? null,
                         ] + $pricing;
                     }
@@ -786,25 +791,164 @@ class CreateTicket extends CreateRecord
      * dos ventas de ida y vuelta cruzadas no se bloqueen mutuamente.
      */
     /**
-     * Precio de un tramo del pasajero: su precio (el del pasaje) repartido
-     * entre la ida (0) y la vuelta (1) con la regla única de reparto. Solo
-     * ida se lleva el pasaje entero.
+     * Precio de un tramo del pasajero. Con el precio fijo, el calculado para
+     * la clase de ese tramo (ver applyFixedPrice). A mano, su precio (el del
+     * pasaje) repartido entre la ida (0) y la vuelta (1) con la regla única de
+     * reparto; solo ida se lleva el pasaje entero.
      *
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>  $passengerData
      */
     private static function legPrice(array $data, array $passengerData, int $leg): float
     {
+        if (isset($passengerData['sale_legs'][$leg]['price'])) {
+            return (float) $passengerData['sale_legs'][$leg]['price'];
+        }
+
         $legs = ($data['is_round_trip'] ?? false) ? 2 : 1;
 
         return FixedTicketPrice::split($passengerData['price'] ?? 0, $legs)[$leg] ?? 0.0;
     }
 
     /**
-     * Con el precio fijo prendido, reemplaza el precio de cada pasajero por el
-     * calculado. Si la configuración no coincide con la que vio el vendedor,
-     * actualiza la fotografía del formulario (así ve los precios nuevos, o el
-     * campo editable si se apagó) y corta la emisión sin crear nada.
+     * Clase registrada en el boleto de un tramo: nombre, id y, con el precio
+     * fijo, el precio de la clase. Todo null si el colectivo no tiene clases
+     * (como los boletos vendidos antes de las clases).
+     *
+     * @param  array<string, mixed>  $passengerData
+     * @return array{seat_class_id: ?int, seat_class_name: ?string, seat_class_price: ?int}
+     */
+    private static function legClassAttributes(array $passengerData, int $leg): array
+    {
+        $saleLeg = $passengerData['sale_legs'][$leg] ?? [];
+
+        return [
+            'seat_class_id' => $saleLeg['seat_class_id'] ?? null,
+            'seat_class_name' => $saleLeg['seat_class_name'] ?? null,
+            'seat_class_price' => $saleLeg['seat_class_price'] ?? null,
+        ];
+    }
+
+    /**
+     * Ids de asiento de un tramo de la venta (ida o vuelta), como lista.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<mixed>
+     */
+    private static function legSeatIds(array $data, string $field): array
+    {
+        $seatIds = $data[$field] ?? [];
+
+        if (is_string($seatIds)) {
+            $seatIds = json_decode($seatIds, true) ?? [];
+        }
+
+        return is_array($seatIds) ? array_values($seatIds) : [];
+    }
+
+    /**
+     * Clase de cada tramo de cada pasajero: la del asiento elegido o, en un
+     * tramo sin fecha, la elegida en el paso Pasajeros. Solo se registra si
+     * el colectivo del tramo tiene clases; si no, el tramo queda sin clase
+     * (precio "Normal"), igual que antes de las clases. Corta la emisión si
+     * la clase elegida para un tramo sin fecha no existe en el colectivo.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<array-key, list<array{registered: bool, seat_class_id: ?int, seat_class_name: ?string}>>
+     */
+    private function resolveLegClasses(array $data): array
+    {
+        $isRoundTrip = (bool) ($data['is_round_trip'] ?? false);
+        $legFields = [
+            ['pending' => (bool) ($data['sell_without_date_ida'] ?? false), 'seats' => self::legSeatIds($data, 'seat_ids'), 'class_field' => 'outbound_seat_class'],
+        ];
+
+        if ($isRoundTrip) {
+            $legFields[] = ['pending' => (bool) ($data['sell_without_date_vuelta'] ?? false), 'seats' => self::legSeatIds($data, 'return_seat_ids'), 'class_field' => 'return_seat_class'];
+        }
+
+        $seatsById = Seat::query()
+            ->whereKey(collect($legFields)->pluck('seats')->flatten()->filter()->all())
+            ->with('seatClass')
+            ->get()
+            ->keyBy('id');
+        $busHasClasses = [];
+        $hasClasses = function (?int $busId) use (&$busHasClasses): bool {
+            return $busId !== null && ($busHasClasses[$busId] ??= Bus::hasSeatClasses($busId));
+        };
+        $saleBusId = filled($data['bus_id'] ?? null) ? (int) $data['bus_id'] : null;
+        $saleBusOptions = null;
+
+        $legs = [];
+
+        foreach (array_values(array_keys($data['passengers'] ?? [])) as $position => $key) {
+            $passengerData = $data['passengers'][$key];
+
+            foreach ($legFields as $leg) {
+                if ($leg['pending']) {
+                    $saleBusOptions ??= $saleBusId === null ? [] : Bus::seatClassOptions($saleBusId);
+
+                    if ($saleBusOptions === []) {
+                        $legs[$key][] = ['registered' => false, 'seat_class_id' => null, 'seat_class_name' => null];
+
+                        continue;
+                    }
+
+                    $chosen = (string) ($passengerData[$leg['class_field']] ?? '');
+
+                    if (! array_key_exists($chosen, $saleBusOptions)) {
+                        $this->rejectSale('La clase elegida no existe en este colectivo.', 'heroicon-m-exclamation-triangle');
+                    }
+
+                    $legs[$key][] = [
+                        'registered' => true,
+                        'seat_class_id' => $chosen === 'normal' ? null : (int) $chosen,
+                        'seat_class_name' => $saleBusOptions[$chosen],
+                    ];
+
+                    continue;
+                }
+
+                $seat = $seatsById->get((int) ($leg['seats'][$position] ?? 0));
+
+                if ($seat === null || ! $hasClasses((int) $seat->bus_id)) {
+                    $legs[$key][] = ['registered' => false, 'seat_class_id' => $seat?->seat_class_id, 'seat_class_name' => $seat?->seatClass?->name];
+
+                    continue;
+                }
+
+                $legs[$key][] = [
+                    'registered' => true,
+                    'seat_class_id' => $seat->seat_class_id,
+                    'seat_class_name' => $seat->seatClass?->name ?? SeatClass::BASE_NAME,
+                ];
+            }
+        }
+
+        return $legs;
+    }
+
+    /** Corta la emisión sin crear nada, con el aviso de venta no completada. */
+    private function rejectSale(string $body, string $icon = 'heroicon-m-currency-dollar'): never
+    {
+        Notification::make()
+            ->title('No se puede completar la venta')
+            ->icon($icon)
+            ->body($body)
+            ->danger()
+            ->persistent()
+            ->send();
+
+        $this->halt();
+    }
+
+    /**
+     * Resuelve la clase de cada tramo y, con el precio fijo prendido, el
+     * precio de cada boleto (el de su clase + seguro) y del pasaje (la suma).
+     * Si la configuración no coincide con la que vio el vendedor, actualiza
+     * la fotografía del formulario (así ve los precios nuevos, o el campo
+     * editable si se apagó) y corta la emisión sin crear nada. También corta
+     * si una clase de la venta no tiene precio.
      *
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
@@ -814,22 +958,17 @@ class CreateTicket extends CreateRecord
         // Defensivo: Parámetros no deja guardar el precio fijo sin un período
         // que rija hoy, pero un dato cargado por fuera de la página sí podría.
         if (FixedTicketPrice::isActive() && ! FixedTicketPrice::hasCurrentPeriod()) {
-            Notification::make()
-                ->title('No se puede completar la venta')
-                ->icon('heroicon-m-currency-dollar')
-                ->body('No hay un precio vigente para hoy. Pedile a un administrador que cargue los precios.')
-                ->danger()
-                ->persistent()
-                ->send();
-
-            $this->halt();
+            $this->rejectSale('No hay un precio vigente para hoy. Pedile a un administrador que cargue los precios.');
         }
 
-        $current = FixedTicketPrice::snapshot();
+        $legClasses = $this->resolveLegClasses($data);
+        $usedClassIds = collect($legClasses)->flatten(1)->pluck('seat_class_id')->all();
 
-        if (($data['fixed_price_snapshot'] ?? null) !== $current
-            && (FixedTicketPrice::isActive() || FixedTicketPrice::snapshotIsActive($data['fixed_price_snapshot'] ?? null))) {
-            $this->data['fixed_price_snapshot'] = $current;
+        // Como antes de las clases: el precio fijo prendido o apagado, el
+        // precio del boleto y el seguro tienen que ser los que vio el
+        // vendedor. Además, el precio de cada clase que usa la venta.
+        if (! FixedTicketPrice::snapshotMatchesCurrent($data['fixed_price_snapshot'] ?? null, $usedClassIds)) {
+            $this->data['fixed_price_snapshot'] = FixedTicketPrice::snapshot();
 
             Notification::make()
                 ->title('No se puede completar la venta')
@@ -842,17 +981,41 @@ class CreateTicket extends CreateRecord
             $this->halt();
         }
 
-        if (! FixedTicketPrice::isActive()) {
-            return $data;
+        $isActive = FixedTicketPrice::isActive();
+
+        if ($isActive) {
+            $withoutPrice = collect($usedClassIds)
+                ->filter()
+                ->unique()
+                ->first(fn (int $id): bool => FixedTicketPrice::forLeg($id, false) === null);
+
+            if ($withoutPrice !== null) {
+                $name = SeatClass::query()->whereKey($withoutPrice)->value('name') ?? 'esa clase';
+
+                $this->rejectSale("Falta el precio de {$name}. Pedile a un administrador que lo cargue.");
+            }
         }
 
-        $isRoundTrip = (bool) ($data['is_round_trip'] ?? false);
+        foreach ($legClasses as $key => $legs) {
+            $withChild = (bool) ($data['passengers'][$key]['travels_with_child'] ?? false);
+            $saleLegs = [];
 
-        foreach (array_keys($data['passengers'] ?? []) as $key) {
-            $data['passengers'][$key]['price'] = FixedTicketPrice::forPassage(
-                (bool) ($data['passengers'][$key]['travels_with_child'] ?? false),
-                $isRoundTrip,
-            );
+            foreach ($legs as $leg) {
+                $classPrice = $isActive ? FixedTicketPrice::forLeg($leg['seat_class_id'], false) : null;
+
+                $saleLegs[] = [
+                    'price' => $isActive ? FixedTicketPrice::forLeg($leg['seat_class_id'], $withChild) : null,
+                    'seat_class_id' => $leg['registered'] ? $leg['seat_class_id'] : null,
+                    'seat_class_name' => $leg['registered'] ? $leg['seat_class_name'] : null,
+                    'seat_class_price' => $leg['registered'] ? $classPrice : null,
+                ];
+            }
+
+            $data['passengers'][$key]['sale_legs'] = $saleLegs;
+
+            if ($isActive) {
+                $data['passengers'][$key]['price'] = array_sum(array_column($saleLegs, 'price'));
+            }
         }
 
         return $data;
@@ -1028,6 +1191,7 @@ class CreateTicket extends CreateRecord
                     'origin_location_id' => $data['origin_location_id'],
                     'destination_location_id' => $data['destination_location_id'],
                     'price' => self::legPrice($data, $passengerData, 0),
+                    ...self::legClassAttributes($passengerData, 0),
                     'payment_method' => $passengerData['payment_method'] ?? null,
                 ] + $pricing);
             }
@@ -1082,6 +1246,7 @@ class CreateTicket extends CreateRecord
                     'origin_location_id' => $data['origin_location_id'],
                     'destination_location_id' => $data['destination_location_id'],
                     'price' => self::legPrice($data, $passengerData, 0),
+                    ...self::legClassAttributes($passengerData, 0),
                     'payment_method' => $passengerData['payment_method'] ?? null,
                 ] + $pricing;
             }
@@ -1112,6 +1277,7 @@ class CreateTicket extends CreateRecord
                         'origin_location_id' => $data['destination_location_id'],
                         'destination_location_id' => $data['origin_location_id'],
                         'price' => self::legPrice($data, $passengerData, 1),
+                        ...self::legClassAttributes($passengerData, 1),
                         'payment_method' => $passengerData['payment_method'] ?? null,
                     ] + $pricing);
                 }
@@ -1160,6 +1326,7 @@ class CreateTicket extends CreateRecord
                         'origin_location_id' => $data['destination_location_id'],
                         'destination_location_id' => $data['origin_location_id'],
                         'price' => self::legPrice($data, $passengerData, 1),
+                        ...self::legClassAttributes($passengerData, 1),
                         'payment_method' => $passengerData['payment_method'] ?? null,
                     ] + $pricing;
                 }

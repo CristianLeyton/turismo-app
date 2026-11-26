@@ -38,6 +38,9 @@ class TicketEdit extends Model
 
     public const FIELD_PRICE = 'price';
 
+    /** Clase del boleto, cuando el personal lo pasa a otra clase al reprogramar. */
+    public const FIELD_SEAT_CLASS = 'seat_class';
+
     /**
      * Motivo con el que el reparto automático de precios (tickets:repartir-precios)
      * registró cada cambio de precio. Es lo único que distingue la conversión:

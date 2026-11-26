@@ -121,3 +121,46 @@ php artisan tickets:repartir-precios
   precio original queda en `tickets.price_before_split`.
 - Entre la migración y el paso 3, la vuelta de los pasajes viejos sigue
   mostrando $0. No es un error.
+
+### Clases de asiento
+
+Agrega el catálogo de clases de asiento (planta alta, planta baja, etc.), la
+clase de cada asiento y la clase registrada en cada boleto, y borra la columna
+`seats.seat_type`, que ninguna pantalla usaba. Mientras nadie cree clases, todo
+cobra y se ve como antes. Ningún boleto ni venta existente se modifica.
+
+Hacerlo **en un horario de poco movimiento** y en este orden, en cada empresa:
+
+```bash
+# 1. Modo mantenimiento: entre traer el código y migrar, el código nuevo ya
+#    busca columnas que todavía no existen y una venta daría error.
+php artisan down
+
+# 2. Backup (paso 3.1) y código (paso 3.2).
+
+# 3. Migración: crea seat_classes, agrega las columnas de clase (vacías) y
+#    borra seats.seat_type.
+php artisan migrate --force
+
+# 4. Assets (el selector y el diseñador tienen clases nuevas de Tailwind).
+npm ci && npm run build
+
+# 5. Cachés.
+php artisan optimize:clear && php artisan optimize
+
+# 6. Salir del modo mantenimiento.
+php artisan up
+```
+
+- No hay permisos nuevos: las clases se manejan con "editar colectivos"
+  (`buses.update`), el mismo permiso del diseñador de asientos.
+- Verificación: comparar los totales de Ventas por vendedor y método de un día
+  antes y después (deben ser idénticos) y hacer una venta de prueba: tiene que
+  cobrar lo mismo que antes.
+- Para empezar a usar las clases, en este orden: crear las clases en
+  Colectivos > Clases de asiento, cargar su precio en Parámetros > Venta (una
+  columna por clase en cada período) y recién después pintar los asientos en
+  el diseñador (modo "Clase"). Con el precio fijo prendido, el diseñador no
+  deja guardar una clase sin precio.
+- Rollback: revertir el código y `php artisan migrate:rollback --step=3`. El
+  `down()` recrea `seat_type` con "normal" en todos los asientos.

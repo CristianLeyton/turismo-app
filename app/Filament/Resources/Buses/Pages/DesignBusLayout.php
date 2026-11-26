@@ -5,11 +5,14 @@ namespace App\Filament\Resources\Buses\Pages;
 use App\Filament\Resources\Buses\BusResource;
 use App\Models\Bus;
 use App\Models\Seat;
+use App\Models\SeatClass;
 use App\Services\BusLayoutService;
+use App\Support\FixedTicketPrice;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page as ResourcePage;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 
 class DesignBusLayout extends ResourcePage
@@ -31,6 +34,12 @@ class DesignBusLayout extends ResourcePage
 
     /** Tipo que se aplicará al área dibujada (elegido en el selector del modo zonas). */
     public string $pendingAreaType = 'bathroom';
+
+    /**
+     * Clase que pinta el modo "Clase": "normal" (sin clase) o el id de una
+     * clase del catálogo, como texto porque viene de un <select>.
+     */
+    public string $paintClass = 'normal';
 
     /** Nombre ingresado en la modal "Guardar como plantilla". */
     public ?string $templateName = null;
@@ -208,7 +217,7 @@ class DesignBusLayout extends ResourcePage
             'row' => $row,
             'column' => $col,
             'position' => null,
-            'seat_type' => 'normal',
+            'seat_class_id' => null,
             'is_active' => true,
             'tickets_count' => 0,
         ];
@@ -252,15 +261,65 @@ class DesignBusLayout extends ResourcePage
         }
     }
 
-    /** Cambia el tipo (normal/especial/discapacitado) del asiento. */
-    public function setSeatTypeAt(int $row, int $col, string $type): void
+    // ─────────────────────────── Clases ───────────────────────────
+
+    /**
+     * Catálogo de clases para el selector, el color de los asientos y la
+     * leyenda, indexado por id. Se lee una vez por request.
+     *
+     * @return Collection<int, SeatClass>
+     */
+    public function seatClasses(): Collection
     {
+        return once(fn (): Collection => SeatClass::query()->orderBy('name')->get()->keyBy('id'));
+    }
+
+    /** Clase de un asiento del borrador, o null si es "Normal" (o ya no existe). */
+    public function seatClassOf(array $seat): ?SeatClass
+    {
+        return filled($seat['seat_class_id'] ?? null) ? $this->seatClasses()->get((int) $seat['seat_class_id']) : null;
+    }
+
+    /** Id de la clase elegida para pintar, o null para "Normal" o un id que no existe. */
+    private function paintClassId(): ?int
+    {
+        $id = (int) $this->paintClass;
+
+        return $this->paintClass !== 'normal' && $this->seatClasses()->has($id) ? $id : null;
+    }
+
+    /** Modo "Clase": asigna la clase elegida al asiento de la celda, sin moverlo. */
+    public function paintSeatClassAt(int $row, int $col): void
+    {
+        $index = $this->seatIndexAt($row, $col);
+
+        if ($index !== null) {
+            $this->seats[$index]['seat_class_id'] = $this->paintClassId();
+        }
+    }
+
+    /** "Aplicar a todo el piso": la clase elegida en todos los asientos del piso que se ve. */
+    public function paintFloorClass(): void
+    {
+        $classId = $this->paintClassId();
+
         foreach ($this->seats as $i => $seat) {
-            if ((int) $seat['floor'] === $this->floor && (int) $seat['row'] === $row && (int) $seat['column'] === $col) {
-                $this->seats[$i]['seat_type'] = $type;
-                break;
+            if ((int) $seat['floor'] === $this->floor) {
+                $this->seats[$i]['seat_class_id'] = $classId;
             }
         }
+    }
+
+    /**
+     * Clases que tienen asientos activos en el borrador, para la leyenda.
+     *
+     * @return Collection<int, SeatClass>
+     */
+    public function seatClassesInUse(): Collection
+    {
+        $ids = collect($this->seats)->pluck('seat_class_id')->filter()->map(fn ($id): int => (int) $id)->unique();
+
+        return $this->seatClasses()->only($ids->all());
     }
 
     /**
@@ -422,6 +481,32 @@ class DesignBusLayout extends ResourcePage
 
     public function save(): void
     {
+        // Con el precio fijo, una clase sin precio dejaría sus asientos sin
+        // poder venderse: no se guarda nada hasta que se cargue el precio.
+        $activeClassIds = collect($this->seats)
+            ->filter(fn (array $seat): bool => (bool) ($seat['is_active'] ?? true) && $this->seatClassOf($seat) !== null)
+            ->map(fn (array $seat): int => (int) $seat['seat_class_id'])
+            ->unique()
+            ->values()
+            ->all();
+
+        $withoutPrice = FixedTicketPrice::classesWithoutPrice($activeClassIds);
+
+        if ($withoutPrice !== []) {
+            $names = $this->seatClasses()->only($withoutPrice)->pluck('name');
+
+            Notification::make()
+                ->title('No se pudo guardar el layout')
+                ->body($names->count() === 1
+                    ? "{$names->first()} no tiene precio cargado. Cargalo en Parámetros antes de asignarla a asientos."
+                    : $names->join(', ', ' y ').' no tienen precio cargado. Cargalos en Parámetros antes de asignarlas a asientos.')
+                ->danger()
+                ->persistent()
+                ->send();
+
+            return;
+        }
+
         try {
             $this->service()->saveLayout($this->getRecord(), [
                 'seats' => $this->seats,

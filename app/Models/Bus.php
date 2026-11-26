@@ -99,6 +99,47 @@ class Bus extends Model
     }
 
     /**
+     * Clases de asiento del colectivo: las que tienen asientos activos, más
+     * "Normal" (clave `normal`) si quedan asientos activos sin clase. Un
+     * colectivo sin clases devuelve lista vacía: ahí no se registra clase.
+     *
+     * @return array<int|string, string> Id (o `normal`) => nombre, con "Normal" primero.
+     */
+    public static function seatClassOptions(int $busId): array
+    {
+        $classIds = Seat::query()
+            ->where('bus_id', $busId)
+            ->where('is_active', true)
+            ->whereNotNull('seat_class_id')
+            ->distinct()
+            ->pluck('seat_class_id');
+
+        if ($classIds->isEmpty()) {
+            return [];
+        }
+
+        $hasNormal = Seat::query()
+            ->where('bus_id', $busId)
+            ->where('is_active', true)
+            ->whereNull('seat_class_id')
+            ->exists();
+
+        $classes = SeatClass::query()->whereKey($classIds)->orderBy('name')->pluck('name', 'id')->all();
+
+        return ($hasNormal ? ['normal' => SeatClass::BASE_NAME] : []) + $classes;
+    }
+
+    /** ¿El colectivo tiene algún asiento activo con clase? */
+    public static function hasSeatClasses(int $busId): bool
+    {
+        return Seat::query()
+            ->where('bus_id', $busId)
+            ->where('is_active', true)
+            ->whereNotNull('seat_class_id')
+            ->exists();
+    }
+
+    /**
      * Áreas especiales del layout del bus
      */
     public function layoutAreas()

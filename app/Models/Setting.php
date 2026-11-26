@@ -304,11 +304,17 @@ class Setting extends Model
      * lista vacía. Se descartan las filas sin fecha válida o con montos que
      * no sean números enteros no negativos.
      *
-     * @return list<array{desde: string, boleto: int, seguro: int}>
+     * `clases` es opcional (los períodos guardados antes de las clases no la
+     * tienen): precio completo por id de clase de asiento. Se descartan los
+     * ids que ya no están en el catálogo y los montos que no sean enteros
+     * de al menos 1, así que una clase sin precio válido queda sin precio.
+     *
+     * @return list<array{desde: string, boleto: int, seguro: int, clases: array<int, int>}>
      */
     public static function precioFijoPeriodos(): array
     {
         $periods = [];
+        $catalogIds = null;
 
         foreach (self::decodeJson(self::PRECIO_FIJO_PERIODOS) ?? [] as $period) {
             if (! is_array($period)) {
@@ -323,7 +329,22 @@ class Setting extends Model
                 continue;
             }
 
-            $periods[] = ['desde' => $from, 'boleto' => (int) $base, 'seguro' => (int) $insurance];
+            $classes = [];
+
+            if (is_array($period['clases'] ?? null) && $period['clases'] !== []) {
+                // Una sola consulta por lectura, y solo si algún período tiene clases.
+                $catalogIds ??= SeatClass::query()->pluck('id')->flip()->all();
+
+                foreach ($period['clases'] as $classId => $price) {
+                    if (is_numeric($classId) && isset($catalogIds[(int) $classId]) && self::isAmount($price) && (int) $price >= 1) {
+                        $classes[(int) $classId] = (int) $price;
+                    }
+                }
+
+                ksort($classes);
+            }
+
+            $periods[] = ['desde' => $from, 'boleto' => (int) $base, 'seguro' => (int) $insurance, 'clases' => $classes];
         }
 
         usort($periods, fn (array $a, array $b): int => strcmp($a['desde'], $b['desde']));

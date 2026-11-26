@@ -119,15 +119,17 @@ class SetupEmbarcacion extends Command
             RouteStop::where('route_id', $routeVuelta->id)->forceDelete();
         }
 
-        if (RouteStop::where('route_id', $routeIda->id)->exists() && !$force) {
+        if (RouteStop::where('route_id', $routeIda->id)->exists() && ! $force) {
             $this->line('  - Paradas de ida ya existen.');
+
             return;
         }
 
         foreach ($nombresIda as $i => $name) {
             $loc = Location::where('name', $name)->first();
-            if (!$loc) {
+            if (! $loc) {
                 $this->warn("  Ubicación '{$name}' no existe. Creála desde Locaciones o ejecutá los seeders de ubicaciones.");
+
                 continue;
             }
             RouteStop::firstOrCreate(
@@ -139,8 +141,9 @@ class SetupEmbarcacion extends Command
 
         foreach ($nombresVuelta as $i => $name) {
             $loc = Location::where('name', $name)->first();
-            if (!$loc) {
+            if (! $loc) {
                 $this->warn("  Ubicación '{$name}' no existe.");
+
                 continue;
             }
             RouteStop::firstOrCreate(
@@ -158,7 +161,7 @@ class SetupEmbarcacion extends Command
             Schedule::where('route_id', $routeVuelta->id)->forceDelete();
         }
 
-        if (!Schedule::where('route_id', $routeIda->id)->exists() || $force) {
+        if (! Schedule::where('route_id', $routeIda->id)->exists() || $force) {
             Schedule::create([
                 'route_id' => $routeIda->id,
                 'name' => 'Madrugada',
@@ -169,7 +172,7 @@ class SetupEmbarcacion extends Command
             $this->info('  ✓ Horario ida Madrugada (01:30 - 06:30) creado.');
         }
 
-        if (!Schedule::where('route_id', $routeVuelta->id)->exists() || $force) {
+        if (! Schedule::where('route_id', $routeVuelta->id)->exists() || $force) {
             Schedule::create([
                 'route_id' => $routeVuelta->id,
                 'name' => 'Tarde',
@@ -220,13 +223,13 @@ class SetupEmbarcacion extends Command
         foreach ($floor1 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout['row'], 'column' => $layout['column'],
-                'position' => $layout['column'] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout['column'] < 2 ? 'left' : 'right',
             ]);
         }
         foreach ($floor2 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout[0], 'column' => $layout[1],
-                'position' => $layout[1] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout[1] < 2 ? 'left' : 'right',
             ]);
         }
         $this->info('  ✓ Layout de asientos 60 plazas aplicado.');

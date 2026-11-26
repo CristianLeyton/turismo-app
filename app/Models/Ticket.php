@@ -41,6 +41,9 @@ class Ticket extends Model
         'price',
         'price_mode',
         'child_insurance',
+        'seat_class_id',
+        'seat_class_name',
+        'seat_class_price',
         'payment_method',
         'origin_location_id',
         'destination_location_id',
@@ -55,6 +58,7 @@ class Ticket extends Model
         'travels_with_child' => 'boolean',
         'travels_with_pets' => 'boolean',
         'child_insurance' => 'integer',
+        'seat_class_price' => 'integer',
     ];
 
     /** Boleto de ida vendido con el precio fijo: guarda el seguro de ese día. */
@@ -153,6 +157,63 @@ class Ticket extends Model
     public function seat(): BelongsTo
     {
         return $this->belongsTo(Seat::class);
+    }
+
+    /**
+     * Clase del catálogo con la que se emitió. Puede quedar null aunque el
+     * boleto tenga clase registrada: "Normal" no es una fila y una clase
+     * borrada deja el id en null. Lo que vale es `seat_class_name`.
+     */
+    public function seatClass(): BelongsTo
+    {
+        return $this->belongsTo(SeatClass::class);
+    }
+
+    /** ¿Se emitió con una clase registrada (incluida "Normal")? */
+    public function hasRegisteredSeatClass(): bool
+    {
+        return $this->seat_class_name !== null;
+    }
+
+    /**
+     * Clase para mostrar al lado del asiento en las vistas internas: la
+     * registrada, salvo "Normal" (es la de siempre y no se nombra). Null en
+     * los boletos sin clase registrada. El PDF del boleto no la muestra.
+     */
+    public function seatClassLabel(): ?string
+    {
+        return $this->hasRegisteredSeatClass() && $this->seat_class_name !== SeatClass::BASE_NAME
+            ? $this->seat_class_name
+            : null;
+    }
+
+    /**
+     * Asiento con su clase para las vistas internas, por ejemplo
+     * "14 · Planta baja", o solo "14" sin clase para mostrar.
+     */
+    public static function seatWithClass(mixed $seatNumber, ?string $classLabel): string
+    {
+        return $classLabel === null ? (string) $seatNumber : "{$seatNumber} · {$classLabel}";
+    }
+
+    /**
+     * Clase a la que queda atado el boleto al cambiar de asiento: "normal",
+     * el id de su clase, o null si se mueve a cualquier asiento. Solo se ata
+     * un boleto "fijo" con clase registrada: los vendidos antes de las
+     * clases, en un colectivo sin clases o a mano se mueven libres, igual que
+     * uno cuya clase se borró del catálogo (ya no tiene asientos).
+     */
+    public function seatClassRestriction(): ?string
+    {
+        if ($this->price_mode !== self::PRICE_MODE_FIXED || ! $this->hasRegisteredSeatClass()) {
+            return null;
+        }
+
+        if ($this->seat_class_id !== null) {
+            return (string) $this->seat_class_id;
+        }
+
+        return $this->seat_class_name === SeatClass::BASE_NAME ? 'normal' : null;
     }
 
     public function returnSeat(): BelongsTo

@@ -12,6 +12,43 @@
 
     // Obtener pisos disponibles
     $floors = $layoutData['seats'] ?? [];
+
+    // Clases de asiento. Sin asientos con clase, el selector se ve como
+    // siempre: sin franja, sin leyenda y con el tooltip de antes.
+    // - $seat_class_restriction: clase del boleto que se reprograma ("normal"
+    //   o id); los asientos de otras clases no se pueden elegir.
+    // - $class_sale_pricing (venta): con el precio fijo, muestra el precio de
+    //   cada clase y bloquea los asientos de una clase sin precio.
+    $classRestriction = isset($seat_class_restriction) && $seat_class_restriction !== null ? (string) $seat_class_restriction : null;
+    $classRestrictionName = $seat_class_restriction_name ?? null;
+    $classRestrictionHint = $seat_class_restriction_hint ?? null;
+    $showClassPrices = ($class_sale_pricing ?? false) && \App\Support\FixedTicketPrice::isActive();
+    $pricePeriod = $showClassPrices ? \App\Support\FixedTicketPrice::periodFor(today()) : null;
+    $allLayoutSeats = collect($floors)->flatten(1);
+    $hasSeatClasses = $allLayoutSeats->contains(fn (array $s): bool => filled($s['seat_class_id'] ?? null));
+    $seatClassKey = fn (array $s): string => filled($s['seat_class_id'] ?? null) ? (string) $s['seat_class_id'] : 'normal';
+    $classPriceOf = fn (array $s): ?int => $showClassPrices
+        ? \App\Support\FixedTicketPrice::classPrice(filled($s['seat_class_id'] ?? null) ? (int) $s['seat_class_id'] : null, $pricePeriod)
+        : null;
+    $money = fn (int $amount): string => '$' . number_format($amount, 0, ',', '.');
+    $classLegend = $hasSeatClasses
+        ? $allLayoutSeats
+            ->unique($seatClassKey)
+            ->sortBy(fn (array $s): string => ($s['seat_class_id'] ?? null) ? '1' . ($s['seat_class_name'] ?? '') : '0')
+            ->map(fn (array $s): array => [
+                'name' => $s['seat_class_name'] ?? \App\Models\SeatClass::BASE_NAME,
+                'color' => $s['seat_class_color'] ?? null,
+                'price' => $classPriceOf($s),
+            ])
+            ->values()
+        : collect();
+    // Sin asientos libres de la clase del boleto: aviso arriba del plano.
+    $noSeatsOfRestrictedClass = $classRestriction !== null && $trip
+        && ! $allLayoutSeats->contains(fn (array $s): bool => $seatClassKey($s) === $classRestriction
+            && ! ($s['is_occupied'] ?? false)
+            && ! ($enableReservation
+                && \App\Models\SeatReservation::isSeatReserved($tripId, $s['id'])
+                && ! \App\Models\SeatReservation::isSeatReservedBySession($tripId, $s['id'], $sessionId)));
 @endphp
 
 
@@ -598,6 +635,25 @@
                     </div>
                 @endif
             </div>
+            @if ($classLegend->isNotEmpty())
+                <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-700 dark:text-gray-300">
+                    @foreach ($classLegend as $legendItem)
+                        <span class="inline-flex items-center gap-1.5">
+                            <span class="inline-block h-1.5 w-4 rounded {{ $legendItem['color'] ? '' : 'bg-gray-400 dark:bg-gray-500' }}"
+                                @if ($legendItem['color']) style="background-color: {{ $legendItem['color'] }}" @endif></span>
+                            {{ $legendItem['name'] }}{{ $legendItem['price'] !== null ? ' ' . $money($legendItem['price']) : '' }}
+                        </span>
+                        @if (! $loop->last)
+                            <span class="text-gray-400" aria-hidden="true">·</span>
+                        @endif
+                    @endforeach
+                </div>
+            @endif
+            @if ($noSeatsOfRestrictedClass)
+                <div class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
+                    No quedan asientos de {{ $classRestrictionName }} en este viaje.{{ $classRestrictionHint ? ' ' . $classRestrictionHint : '' }}
+                </div>
+            @endif
             @if ($requiredSeats > 0)
                 <div class="mt-3 text-sm text-gray-600 dark:text-gray-400">
                     <span x-text="`Asientos seleccionados: ${(selected ?? []).length} de ${required}`"></span>
@@ -779,6 +835,12 @@
                                         @endphp
 
                                         @php
+                                            $seatClassName = $seat['seat_class_name'] ?? \App\Models\SeatClass::BASE_NAME;
+                                            $seatClassPrice = $classPriceOf($seat);
+                                            $isOtherClass = $classRestriction !== null && $seatClassKey($seat) !== $classRestriction;
+                                            $isWithoutPrice = $showClassPrices && filled($seat['seat_class_id'] ?? null) && $seatClassPrice === null;
+                                            $isClassBlocked = $isOtherClass || $isWithoutPrice;
+
                                             $tooltipText = 'Asiento ' . $seatNumber;
                                             if ($isReservedByCurrentUser) {
                                                 $tooltipText = 'Tu asiento reservado';
@@ -786,11 +848,17 @@
                                                 $tooltipText = 'Asiento reservado por otro usuario';
                                             } elseif ($isOccupied) {
                                                 $tooltipText = 'Asiento ocupado';
+                                            } elseif ($isOtherClass) {
+                                                $tooltipText = 'Otra clase';
+                                            } elseif ($isWithoutPrice) {
+                                                $tooltipText = 'Sin precio para ' . $seatClassName;
+                                            } elseif ($hasSeatClasses) {
+                                                $tooltipText .= ' · ' . $seatClassName . ($seatClassPrice !== null ? ' · ' . $money($seatClassPrice) : '');
                                             }
                                         @endphp
 
                                         <button type="button" @click="toggleSeat({{ $seatId }})"
-                                            :disabled="!isSelected({{ $seatId }}) && (@js($isOccupied) || (
+                                            :disabled="!isSelected({{ $seatId }}) && (@js($isOccupied) || @js($isClassBlocked) || (
                                                 @js($isReserved) && !@js($isReservedByCurrentUser)
                                             ) || (selected ?? []).length >= required)"
                                             :class="{
@@ -803,10 +871,13 @@
                                                 'bg-red-500 border-red-600 cursor-not-allowed': @js($isOccupied),
                                             
                                                 'bg-orange-500 border-orange-600 dark:bg-orange-600 dark:border-orange-600 cursor-not-allowed hover:bg-orange-600 dark:hover:bg-orange-400': @js($isReserved) &&
-                                                    !@js($isReservedByCurrentUser)
+                                                    !@js($isReservedByCurrentUser),
+
+                                                'opacity-40 cursor-not-allowed': !isSelected({{ $seatId }}) && @js($isClassBlocked) && !@js($isOccupied)
                                             }"
                                             class="seat-button rounded border-2 flex items-center justify-center text-xs font-semibold text-gray-800 dark:text-gray-200 transition-colors duration-200 disabled disabled:cursor-not-allowed"
-                                            title="{{ $tooltipText }}">
+                                            title="{{ $tooltipText }}"
+                                            @if (filled($seat['seat_class_color'] ?? null)) style="box-shadow: inset 0 -5px 0 {{ $seat['seat_class_color'] }}" @endif>
                                             <span>{{ $seatNumber }}</span>
                                         </button>
                                     @elseif($isArea && $areaInfo)

@@ -388,7 +388,7 @@
                                     <span class="badge badge-seat">No ocupa</span>
                                 @else
                                     <span class="badge badge-seat">
-                                        {{ is_numeric($passenger['seat_number']) ? $passenger['seat_number'] : 'No ocupa' }}
+                                        {{ is_numeric($passenger['seat_number']) ? \App\Models\Ticket::seatWithClass($passenger['seat_number'], $passenger['seat_class'] ?? null) : 'No ocupa' }}
                                     </span>
                                 @endif
                             </td>

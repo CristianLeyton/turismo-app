@@ -19,7 +19,7 @@ class Seat extends Model
         'row',
         'column',
         'position',
-        'seat_type',
+        'seat_class_id',
     ];
 
     protected $casts = [
@@ -36,5 +36,11 @@ class Seat extends Model
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);
+    }
+
+    /** Clase del asiento; null = "Normal". */
+    public function seatClass(): BelongsTo
+    {
+        return $this->belongsTo(SeatClass::class);
     }
 }

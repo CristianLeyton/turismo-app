@@ -399,6 +399,23 @@ class TicketAuditResourceTest extends TestCase
         $this->assertSame([$conversionYDni->id], $this->auditIds($component));
     }
 
+    public function test_el_cambio_de_clase_se_filtra_como_campo_clase(): void
+    {
+        $this->actingAs($this->admin);
+
+        $conClase = $this->createOneWayTicket('2026-10-02');
+        $this->editTicket($conClase, TicketEdit::FIELD_SEAT_CLASS, 'Clase', 'Planta alta', 'Planta baja');
+        $conDni = $this->createOneWayTicket('2026-10-03');
+        $this->editTicket($conDni, 'dni', 'DNI', '45678912', '45678913');
+
+        $component = Livewire::test(TicketAuditResource::getPages()['index']->getPage())
+            ->filterTable('edit_search', ['fields' => [TicketEdit::FIELD_SEAT_CLASS]])
+            ->assertSee('Clase');
+
+        $this->assertSame([$conClase->id], $this->auditIds($component));
+        $this->assertNotContains(TicketEdit::FIELD_SEAT_CLASS, TicketEdit::PASSENGER_FIELDS);
+    }
+
     public function test_la_conversion_no_cuenta_para_la_ultima_actividad(): void
     {
         $this->actingAs($this->admin);

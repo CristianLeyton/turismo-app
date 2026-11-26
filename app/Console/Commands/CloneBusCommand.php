@@ -56,7 +56,6 @@ class CloneBusCommand extends Command
                     'row' => $seat->row,
                     'column' => $seat->column,
                     'position' => $seat->position,
-                    'seat_type' => $seat->seat_type,
                     'is_active' => $seat->is_active,
                 ]);
             }

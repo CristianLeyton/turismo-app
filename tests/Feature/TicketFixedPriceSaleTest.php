@@ -88,7 +88,7 @@ class TicketFixedPriceSaleTest extends TestCase
     public function test_con_precio_fijo_el_precio_se_muestra_calculado_y_no_se_edita(): void
     {
         Livewire::test(CreateTicket::class)
-            ->assertSet('data.fixed_price_snapshot', '1|5000|800')
+            ->assertSet('data.fixed_price_snapshot', '1|5000|800|')
             ->fillForm(['passengers' => [$this->formPassenger(withChild: false)]])
             ->assertFormFieldHidden('passengers.0.price')
             ->assertSee('$5.000,00');
@@ -370,14 +370,14 @@ class TicketFixedPriceSaleTest extends TestCase
     public function test_si_cambio_el_precio_la_venta_se_rechaza_y_muestra_el_nuevo(): void
     {
         $page = app(CreateTicket::class);
-        $page->data = ['fixed_price_snapshot' => '1|5000|800'];
+        $page->data = ['fixed_price_snapshot' => '1|5000|800|'];
 
         $this->configureFixedPrice(true, 6000, 800);
 
-        $this->assertEmissionRejected($this->oneWayPayload(snapshot: '1|5000|800'), $page);
+        $this->assertEmissionRejected($this->oneWayPayload(snapshot: '1|5000|800|'), $page);
 
         // La venta abierta toma la configuración nueva: el precio pasa a 6000.
-        $this->assertSame('1|6000|800', $page->data['fixed_price_snapshot']);
+        $this->assertSame('1|6000|800|', $page->data['fixed_price_snapshot']);
         $this->assertSame(6000, FixedTicketPrice::fromSnapshot($page->data['fixed_price_snapshot'], false, false));
     }
 
@@ -390,7 +390,7 @@ class TicketFixedPriceSaleTest extends TestCase
     {
         $this->configureFixedPrice(false, 5000, 800);
 
-        $this->assertEmissionRejected($this->oneWayPayload(snapshot: '1|5000|800'));
+        $this->assertEmissionRejected($this->oneWayPayload(snapshot: '1|5000|800|'));
     }
 
     public function test_con_precio_fijo_apagado_y_sin_cambios_se_emite_normal(): void

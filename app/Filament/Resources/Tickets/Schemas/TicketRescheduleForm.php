@@ -3,12 +3,14 @@
 namespace App\Filament\Resources\Tickets\Schemas;
 
 use App\Models\Bus;
+use App\Models\PaymentMethod;
 use App\Models\Schedule;
 use App\Models\Seat;
 use App\Models\SeatReservation;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\Trip;
+use App\Services\TicketRescheduleService;
 use App\Support\Permissions;
 use App\Support\ServiceDays;
 use Carbon\Carbon;
@@ -18,9 +20,11 @@ use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Forms\Components\ViewField;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
@@ -256,6 +260,7 @@ class TicketRescheduleForm
                                     'session_id' => $sessionId,
                                     'enable_reservation' => true,
                                     'reservation_timeout' => 5,
+                                    ...self::classRestrictionViewData(self::ticket($livewire), $get),
                                 ];
                             }),
                     ])
@@ -395,6 +400,10 @@ class TicketRescheduleForm
                                     'session_id' => $sessionId,
                                     'enable_reservation' => true,
                                     'reservation_timeout' => 5,
+                                    ...self::classRestrictionViewData(
+                                        ($ticket = self::ticket($livewire)) ? self::returnLegTicket($ticket) : null,
+                                        $get,
+                                    ),
                                 ];
                             }),
                     ])
@@ -403,6 +412,53 @@ class TicketRescheduleForm
                     ->visible(fn (LivewireComponent $livewire, Get $get) => $get('scope') === 'both'
                         && ! self::isOpenDateMode($get)
                         && self::isOutboundOfRoundTrip(self::ticket($livewire))),
+
+                // Cambio de clase: el boleto "fijo" con clase solo va a asientos
+                // de su clase. El personal puede pasarlo a otra clase viendo la
+                // diferencia de precio; el método de pago es el de todo el boleto.
+                Grid::make()
+                    ->schema([
+                        Toggle::make('change_class')
+                            ->label('Cambiar de clase')
+                            ->helperText('Permite elegir un asiento de otra clase. El boleto pasa al precio de esa clase del día de su venta.')
+                            ->live()
+                            ->afterStateUpdated(function (Set $set, Get $get, LivewireComponent $livewire): void {
+                                if ($get('change_class')) {
+                                    // El método de pago arranca con el del boleto.
+                                    if (blank($get('payment_method'))) {
+                                        $set('payment_method', self::ticket($livewire)?->payment_method);
+                                    }
+
+                                    return;
+                                }
+
+                                // Al volver a la misma clase se sueltan los asientos de otra clase.
+                                $set('seat_ids', []);
+                                $set('return_seat_ids', []);
+                            })
+                            ->default(false)
+                            ->columnSpanFull(),
+
+                        Text::make(fn (Get $get, LivewireComponent $livewire): string => self::classChangeSummary(self::ticket($livewire), $get))
+                            ->visible(fn (Get $get, LivewireComponent $livewire): bool => (bool) $get('change_class')
+                                && self::classChangeSummary(self::ticket($livewire), $get) !== '')
+                            ->columnSpanFull(),
+
+                        Select::make('payment_method')
+                            ->label('Método de pago')
+                            ->options(fn (): array => PaymentMethod::options())
+                            ->default(fn (LivewireComponent $livewire): ?string => self::ticket($livewire)?->payment_method)
+                            ->helperText('Si lo cambiás, cambia para todo el boleto.')
+                            ->native(false)
+                            ->required(fn (Get $get): bool => (bool) $get('change_class'))
+                            ->visible(fn (Get $get): bool => (bool) $get('change_class'))
+                            ->validationMessages([
+                                'required' => 'Elegí el método de pago.',
+                            ]),
+                    ])
+                    ->columnSpanFull()
+                    ->visible(fn (Get $get, LivewireComponent $livewire): bool => ! self::isOpenDateMode($get)
+                        && self::hasClassRestriction(self::ticket($livewire), $get)),
 
                 Textarea::make('reason')
                     ->label('Motivo')
@@ -452,6 +508,105 @@ class TicketRescheduleForm
             && (bool) $user?->can('tickets.reschedule')
             && (bool) $user?->can('tickets.vender_sin_fecha')
             && Permissions::permissionGrantedToAnyRole('tickets.vender_sin_fecha');
+    }
+
+    /**
+     * Tramos que se mueven con este formulario: el boleto y, con "Ida y
+     * vuelta", su tramo de vuelta.
+     *
+     * @return list<array{0: Ticket, 1: string}> Boleto y campo de su asiento nuevo.
+     */
+    private static function movedLegs(?Ticket $ticket, callable $get): array
+    {
+        if ($ticket === null) {
+            return [];
+        }
+
+        $legs = [[$ticket, 'seat_ids']];
+
+        if ($get('scope') === 'both' && self::isOutboundOfRoundTrip($ticket) && ($returnLeg = self::returnLegTicket($ticket))) {
+            $legs[] = [$returnLeg, 'return_seat_ids'];
+        }
+
+        return $legs;
+    }
+
+    /** ¿Algún tramo que se mueve está atado a su clase? */
+    private static function hasClassRestriction(?Ticket $ticket, Get $get): bool
+    {
+        foreach (self::movedLegs($ticket, $get) as [$leg]) {
+            if ($leg->seatClassRestriction() !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Datos del selector para la clase del tramo: sin "Cambiar de clase", los
+     * asientos de otra clase se ven como no disponibles ("Otra clase").
+     *
+     * @return array<string, mixed>
+     */
+    private static function classRestrictionViewData(?Ticket $leg, Get $get): array
+    {
+        $restriction = $leg?->seatClassRestriction();
+
+        if ($restriction === null || (bool) $get('change_class')) {
+            return [];
+        }
+
+        return [
+            'seat_class_restriction' => $restriction,
+            'seat_class_restriction_name' => $leg->seat_class_name,
+            'seat_class_restriction_hint' => 'Podés usar "Cambiar de clase".',
+        ];
+    }
+
+    /**
+     * Línea de la diferencia de cada tramo que cambia de clase, por ejemplo
+     * "Planta alta $14.000 → Planta baja $18.000 (+$4.000)". Vacía si el
+     * asiento elegido es de la misma clase. `$get` es el `Get` del formulario
+     * o una closure sobre el estado crudo (el modal de confirmación).
+     */
+    public static function classChangeSummary(?Ticket $ticket, callable $get): string
+    {
+        $lines = [];
+
+        foreach (self::movedLegs($ticket, $get) as [$leg, $seatField]) {
+            $seatId = ((array) $get($seatField))[0] ?? null;
+            $seat = filled($seatId) ? Seat::query()->with('seatClass')->find($seatId) : null;
+            $restriction = $leg->seatClassRestriction();
+
+            if ($seat === null || $restriction === null || $restriction === ($seat->seat_class_id !== null ? (string) $seat->seat_class_id : 'normal')) {
+                continue;
+            }
+
+            $quote = TicketRescheduleService::classChangeQuote($leg, $seat);
+            $legName = $leg->isReturnLeg() ? 'Vuelta' : 'Ida';
+
+            if ($quote['to_price'] === null) {
+                $lines[] = "{$legName}: falta el precio de {$quote['to_name']}. Pedile a un administrador que lo cargue.";
+
+                continue;
+            }
+
+            $difference = $quote['to_price'] - $quote['from_price'];
+            $sign = $difference >= 0 ? '+' : '−';
+
+            $lines[] = "{$legName}: {$quote['from_name']} ".self::money($quote['from_price'])
+                ." → {$quote['to_name']} ".self::money((float) $quote['to_price'])
+                ." ({$sign}".self::money(abs($difference)).')';
+        }
+
+        return implode(' · ', $lines);
+    }
+
+    /** Monto sin decimales si es entero ("$18.000") y con centavos si no. */
+    private static function money(float $amount): string
+    {
+        return '$'.number_format($amount, fmod($amount, 1.0) === 0.0 ? 0 : 2, ',', '.');
     }
 
     /**

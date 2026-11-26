@@ -105,6 +105,14 @@ class TicketsTable
                     ->placeholder(fn (Ticket $record) => $record->isPendingDate() ? 'X' : '—')
                     ->alignCenter(),
 
+                // Clase registrada al emitir (no la del asiento hoy). Oculta por
+                // defecto: así el listado se ve como antes de las clases.
+                TextColumn::make('seat_class_name')
+                    ->label('Clase')
+                    ->visibleFrom('md')
+                    ->placeholder('—')
+                    ->toggleable(isToggledHiddenByDefault: true),
+
                 IconColumn::make('is_round_trip')
                     ->label('Diferido')
                     ->visibleFrom('md')

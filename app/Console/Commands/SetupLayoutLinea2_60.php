@@ -24,8 +24,9 @@ class SetupLayoutLinea2_60 extends Command
     public function handle(): int
     {
         $bus = Bus::where('name', self::LINEA2_NAME)->first();
-        if (!$bus) {
-            $this->error('No se encontró el bus "' . self::LINEA2_NAME . '".');
+        if (! $bus) {
+            $this->error('No se encontró el bus "'.self::LINEA2_NAME.'".');
+
             return self::FAILURE;
         }
 
@@ -41,6 +42,7 @@ class SetupLayoutLinea2_60 extends Command
                 if ($i >= 56 && $i <= 60) {
                     Seat::where('bus_id', $bus->id)->where('seat_number', $i)->update(['is_active' => true, 'floor' => '1']);
                 }
+
                 continue;
             }
             $floor = $i <= 48 ? '2' : '1';
@@ -84,7 +86,7 @@ class SetupLayoutLinea2_60 extends Command
         foreach ($floor1 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout['row'], 'column' => $layout['column'],
-                'position' => $layout['column'] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout['column'] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 1 (49-60) aplicado.');
@@ -109,7 +111,7 @@ class SetupLayoutLinea2_60 extends Command
         foreach ($floor2 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout[0], 'column' => $layout[1],
-                'position' => $layout[1] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout[1] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 2 (1-48) aplicado.');

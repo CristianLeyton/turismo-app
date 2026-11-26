@@ -22,6 +22,7 @@ class RevertLayoutsLinea1Linea2 extends Command
     protected $description = 'Revierte el intercambio: Línea 1→55 plazas, Línea 2→60 plazas. Desactiva 56-60 en L1, reactiva en L2.';
 
     private const LINEA1_NAME = 'Linea 1 (Orán)';
+
     private const LINEA2_NAME = 'Linea 2 (Embarcacion)';
 
     public function handle(): int
@@ -32,8 +33,9 @@ class RevertLayoutsLinea1Linea2 extends Command
         $linea1 = Bus::where('name', self::LINEA1_NAME)->first();
         $linea2 = Bus::where('name', self::LINEA2_NAME)->first();
 
-        if (!$linea1 || !$linea2) {
-            $this->error('No se encontraron ambos buses. Verificá que existan "' . self::LINEA1_NAME . '" y "' . self::LINEA2_NAME . '".');
+        if (! $linea1 || ! $linea2) {
+            $this->error('No se encontraron ambos buses. Verificá que existan "'.self::LINEA1_NAME.'" y "'.self::LINEA2_NAME.'".');
+
             return self::FAILURE;
         }
 
@@ -76,6 +78,7 @@ class RevertLayoutsLinea1Linea2 extends Command
                 if ($i >= 56 && $i <= 60) {
                     Seat::where('bus_id', $bus->id)->where('seat_number', $i)->update(['is_active' => true, 'floor' => '1']);
                 }
+
                 continue;
             }
             $floor = $i <= 48 ? '2' : '1';
@@ -114,7 +117,7 @@ class RevertLayoutsLinea1Linea2 extends Command
         foreach ($floor1 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout['row'], 'column' => $layout['column'],
-                'position' => $layout['column'] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout['column'] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 1 (49-60) aplicado.');
@@ -139,7 +142,7 @@ class RevertLayoutsLinea1Linea2 extends Command
         foreach ($floor2 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout[0], 'column' => $layout[1],
-                'position' => $layout[1] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout[1] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 2 (1-48) aplicado.');
@@ -155,7 +158,7 @@ class RevertLayoutsLinea1Linea2 extends Command
         foreach ($floor1 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout['row'], 'column' => $layout['column'],
-                'position' => $layout['column'] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout['column'] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 1 (1-9) aplicado.');
@@ -179,7 +182,7 @@ class RevertLayoutsLinea1Linea2 extends Command
         foreach ($floor2 as $num => $layout) {
             Seat::where('bus_id', $bus->id)->where('seat_number', $num)->update([
                 'row' => $layout[0], 'column' => $layout[1],
-                'position' => $layout[1] < 2 ? 'left' : 'right', 'seat_type' => 'normal',
+                'position' => $layout[1] < 2 ? 'left' : 'right',
             ]);
         }
         $this->line('  ✓ Layout piso 2 (10-55) aplicado.');

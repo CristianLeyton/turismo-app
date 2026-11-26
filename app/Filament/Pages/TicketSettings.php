@@ -2,6 +2,8 @@
 
 namespace App\Filament\Pages;
 
+use App\Models\Seat;
+use App\Models\SeatClass;
 use App\Models\Setting;
 use App\Support\BrandPalette;
 use App\Support\FixedTicketPrice;
@@ -29,6 +31,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
 use UnitEnum;
@@ -171,6 +174,11 @@ class TicketSettings extends Page
             'precio_fijo_periodos' => array_map(fn (array $period): array => [
                 'desde' => $period['desde'],
                 'boleto' => $period['boleto'],
+                // Una columna por clase del catálogo; vacía si el período no
+                // tiene su precio (los períodos anteriores a las clases).
+                'clases' => self::seatClassCatalog()
+                    ->mapWithKeys(fn (SeatClass $class): array => [$class->id => $period['clases'][$class->id] ?? null])
+                    ->all(),
                 'seguro' => $period['seguro'],
             ], Setting::precioFijoPeriodos()),
             'primary_color' => Setting::primaryColor(),
@@ -218,16 +226,97 @@ class TicketSettings extends Page
      */
     protected static function normalizedPeriods(array $periods): array
     {
+        $catalogIds = self::seatClassCatalog()->keys()->all();
+
         return collect($periods)
             ->filter(fn (mixed $period): bool => is_array($period) && filled($period['desde'] ?? null))
-            ->map(fn (array $period): array => [
-                'desde' => Carbon::parse($period['desde'])->format('Y-m-d'),
-                'boleto' => (int) ($period['boleto'] ?? 0),
-                'seguro' => (int) ($period['seguro'] ?? 0),
-            ])
+            ->map(function (array $period) use ($catalogIds): array {
+                $normalized = [
+                    'desde' => Carbon::parse($period['desde'])->format('Y-m-d'),
+                    'boleto' => (int) ($period['boleto'] ?? 0),
+                    'seguro' => (int) ($period['seguro'] ?? 0),
+                ];
+
+                // Solo las clases que siguen en el catálogo y tienen precio:
+                // así el precio de una clase borrada deja de guardarse, y un
+                // período sin clases queda guardado igual que antes.
+                $classes = collect(is_array($period['clases'] ?? null) ? $period['clases'] : [])
+                    ->filter(fn (mixed $price, mixed $id): bool => in_array((int) $id, $catalogIds, true) && is_numeric($price))
+                    ->mapWithKeys(fn (mixed $price, mixed $id): array => [(int) $id => (int) $price])
+                    ->sortKeys()
+                    ->all();
+
+                if ($classes !== []) {
+                    $normalized['clases'] = $classes;
+                }
+
+                return $normalized;
+            })
             ->sortBy('desde')
             ->values()
             ->all();
+    }
+
+    /**
+     * Catálogo de clases de asiento, para las columnas de la grilla.
+     *
+     * @return Collection<int, SeatClass>
+     */
+    protected static function seatClassCatalog(): Collection
+    {
+        return once(fn (): Collection => SeatClass::query()->orderBy('name')->get()->keyBy('id'));
+    }
+
+    /**
+     * Ids de las clases asignadas a algún asiento activo: son las que tienen
+     * que tener precio en el período vigente y en los futuros.
+     *
+     * @return list<int>
+     */
+    protected static function seatClassIdsInUse(): array
+    {
+        return once(fn (): array => Seat::query()
+            ->where('is_active', true)
+            ->whereNotNull('seat_class_id')
+            ->distinct()
+            ->pluck('seat_class_id')
+            ->map(fn (mixed $id): int => (int) $id)
+            ->all());
+    }
+
+    /**
+     * Campos de precio de cada clase del catálogo en una fila de la grilla.
+     * Son opcionales, salvo para una clase asignada a asientos en el período
+     * vigente o en uno futuro (la misma regla que el diseñador de asientos).
+     *
+     * @return list<TextInput>
+     */
+    protected function seatClassPriceInputs(): array
+    {
+        return self::seatClassCatalog()
+            ->map(fn (SeatClass $class): TextInput => $this->fixedPriceAmountInput(
+                "clases.{$class->id}",
+                $class->name,
+                "el precio de {$class->name}",
+                1,
+                required: fn (Get $get): bool => in_array($class->id, self::seatClassIdsInUse(), true)
+                    && FixedTicketPrice::periodRequiresClassPrices(
+                        self::periodFrom($get('desde')),
+                        array_map(
+                            fn (mixed $period): ?string => self::periodFrom(is_array($period) ? ($period['desde'] ?? null) : null),
+                            array_values((array) $get('../../precio_fijo_periodos')),
+                        ),
+                    ),
+                requiredMessage: "{$class->name} está asignada a asientos: cargá su precio.",
+            ))
+            ->values()
+            ->all();
+    }
+
+    /** "Desde" de una fila como `Y-m-d`, o null si todavía no tiene fecha. */
+    protected static function periodFrom(mixed $value): ?string
+    {
+        return filled($value) ? Carbon::parse($value)->format('Y-m-d') : null;
     }
 
     /**
@@ -484,7 +573,7 @@ class TicketSettings extends Page
                     Toggle::make('precio_fijo_activo')
                         ->label('Precio fijo activo')
                         ->helperText('Prendido, el precio se calcula solo y nadie lo puede cambiar al vender ni al editar un boleto.')
-                        ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Precio = precio del boleto + seguro si viaja con un menor, por 2 si es ida y vuelta. Los boletos ya vendidos no cambian. Apagado, el precio se carga a mano como siempre.')
+                        ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Cada boleto (ida o vuelta) vale el precio de la clase de su asiento más el seguro si viaja con un menor. Los asientos sin clase son "Normal" y valen el precio del boleto. Los boletos ya vendidos no cambian. Apagado, el precio se carga a mano como siempre.')
                         ->live()
                         ->default(false),
 
@@ -532,6 +621,8 @@ class TicketSettings extends Page
 
                             $this->fixedPriceAmountInput('boleto', 'Precio del boleto', 'el precio del boleto', 1),
 
+                            ...$this->seatClassPriceInputs(),
+
                             $this->fixedPriceAmountInput('seguro', 'Seguro para menores', 'el seguro para menores', 0)
                                 ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Se suma por cada tramo en que el pasajero viaja con un menor. 0 = no se cobra seguro.'),
                         ]),
@@ -543,7 +634,7 @@ class TicketSettings extends Page
      * Monto de un período de precio, en pesos enteros. La grilla entera se
      * oculta con el precio fijo apagado: así no se valida ni se pisa al guardar.
      */
-    protected function fixedPriceAmountInput(string $name, string $label, string $article, int $min): TextInput
+    protected function fixedPriceAmountInput(string $name, string $label, string $article, int $min, bool|Closure $required = true, ?string $requiredMessage = null): TextInput
     {
         return TextInput::make($name)
             ->label($label)
@@ -551,9 +642,9 @@ class TicketSettings extends Page
             ->integer()
             ->minValue($min)
             ->maxValue(self::FIXED_PRICE_MAX)
-            ->required()
+            ->required($required)
             ->validationMessages([
-                'required' => "Ingresá {$article}.",
+                'required' => $requiredMessage ?? "Ingresá {$article}.",
                 'numeric' => 'El monto tiene que ser un número.',
                 'integer' => 'El monto tiene que ser un número entero, sin centavos.',
                 'min' => $min === 0 ? 'El monto no puede ser negativo.' : 'El monto tiene que ser de al menos $:min.',

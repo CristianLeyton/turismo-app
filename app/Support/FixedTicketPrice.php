@@ -11,11 +11,13 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 
 /**
  * Precio fijo de los boletos: única fuente del cálculo para la vista previa
- * de la venta, la emisión y la edición de boletos.
+ * de la venta, la emisión, el cambio de clase y la edición de boletos.
  *
- * Precio del pasaje de un pasajero = (precio del boleto + seguro si viaja
- * con menor), por 2 si la venta es de ida y vuelta. Cada boleto guarda su
- * parte: el pasaje se reparte entre la ida y la vuelta con split().
+ * Precio de un boleto (un tramo) = precio de la clase de su asiento ("Normal"
+ * = el precio del boleto del período) + seguro si viaja con menor. El pasaje
+ * es la suma de sus tramos, así que con clases distintas la ida y la vuelta
+ * valen distinto. split() queda para los pasajes con un único total (precio
+ * a mano, edición por pasaje y pasajes anteriores).
  *
  * Los montos salen del período de precio vigente en la fecha de venta: el
  * más reciente cuyo "desde" es ese día o anterior.
@@ -31,7 +33,7 @@ final class FixedTicketPrice
     /**
      * Período de precio vigente en una fecha, o null si todos empiezan después.
      *
-     * @return array{desde: string, boleto: int, seguro: int}|null
+     * @return array{desde: string, boleto: int, seguro: int, clases: array<int, int>}|null
      */
     public static function periodFor(CarbonInterface $date): ?array
     {
@@ -68,13 +70,45 @@ final class FixedTicketPrice
     }
 
     /**
-     * Precio del pasaje de un pasajero (la suma de sus tramos). Se calcula
-     * siempre completo, aunque hoy sea la suma de dos tramos iguales: así una
-     * futura tarifa de ida y vuelta se reparte con la misma regla.
+     * Precio de una clase en un período: el precio del boleto para "Normal"
+     * (id null), el de la clase si el período lo tiene, o null si falta.
+     *
+     * @param  array{boleto: int, clases?: array<int, int>}|null  $period
+     */
+    public static function classPrice(?int $seatClassId, ?array $period): ?int
+    {
+        if ($period === null) {
+            return null;
+        }
+
+        if ($seatClassId === null) {
+            return $period['boleto'];
+        }
+
+        return $period['clases'][$seatClassId] ?? null;
+    }
+
+    /**
+     * Precio de un boleto (un tramo) en una clase con el período de hoy: el
+     * de la clase más el seguro si viaja con menor. Null si la clase no tiene
+     * precio.
+     */
+    public static function forLeg(?int $seatClassId, bool $withChild): ?int
+    {
+        $period = self::periodFor(today());
+        $price = self::classPrice($seatClassId, $period);
+
+        return $price === null ? null : $price + ($withChild ? $period['seguro'] : 0);
+    }
+
+    /**
+     * Precio del pasaje de un pasajero con sus tramos en "Normal": la suma de
+     * sus tramos. Con los dos tramos en la misma clase da lo mismo que antes
+     * de las clases.
      */
     public static function forPassage(bool $withChild, bool $isRoundTrip): int
     {
-        return self::compute(self::basePrice(), self::childInsurance(), $withChild, $isRoundTrip);
+        return (int) self::forLeg(null, $withChild) * ($isRoundTrip ? 2 : 1);
     }
 
     /**
@@ -103,20 +137,56 @@ final class FixedTicketPrice
     }
 
     /**
-     * Precio calculado con la fotografía que guardó la venta al abrirse, o
-     * null si en esa fotografía el precio fijo estaba apagado (precio a mano).
-     * La venta muestra este valor: así lo que ve el vendedor es siempre lo
-     * que la emisión va a validar contra la configuración vigente.
+     * Precio del pasaje calculado con la fotografía que guardó la venta al
+     * abrirse, con sus tramos en "Normal", o null si en esa fotografía el
+     * precio fijo estaba apagado (precio a mano). La venta muestra este
+     * valor: así lo que ve el vendedor es siempre lo que la emisión va a
+     * validar contra la configuración vigente.
      */
     public static function fromSnapshot(?string $snapshot, bool $withChild, bool $isRoundTrip): ?int
     {
-        $parts = explode('|', (string) $snapshot);
+        return self::passageFromSnapshot($snapshot, $withChild, $isRoundTrip ? [null, null] : [null]);
+    }
 
-        if (count($parts) !== 3 || $parts[0] !== '1') {
+    /**
+     * Precio de un tramo con la fotografía de la venta: el de su clase más el
+     * seguro si viaja con menor. Null si el precio fijo estaba apagado o si
+     * la clase no tenía precio.
+     */
+    public static function legFromSnapshot(?string $snapshot, ?int $seatClassId, bool $withChild): ?int
+    {
+        $parsed = self::parseSnapshot($snapshot);
+
+        if ($parsed === null || ! $parsed['activo']) {
             return null;
         }
 
-        return self::compute((int) $parts[1], (int) $parts[2], $withChild, $isRoundTrip);
+        $price = self::classPrice($seatClassId, $parsed);
+
+        return $price === null ? null : $price + ($withChild ? $parsed['seguro'] : 0);
+    }
+
+    /**
+     * Precio del pasaje con la fotografía de la venta: la suma de sus tramos,
+     * uno por clase (null = "Normal"). Null si algún tramo no tiene precio.
+     *
+     * @param  list<int|null>  $legClassIds
+     */
+    public static function passageFromSnapshot(?string $snapshot, bool $withChild, array $legClassIds): ?int
+    {
+        $total = 0;
+
+        foreach ($legClassIds as $seatClassId) {
+            $leg = self::legFromSnapshot($snapshot, $seatClassId, $withChild);
+
+            if ($leg === null) {
+                return null;
+            }
+
+            $total += $leg;
+        }
+
+        return $total;
     }
 
     /** ¿La fotografía corresponde a una venta con el precio fijo prendido? */
@@ -125,9 +195,72 @@ final class FixedTicketPrice
         return str_starts_with((string) $snapshot, '1|');
     }
 
-    private static function compute(int $base, int $insurance, bool $withChild, bool $isRoundTrip): int
+    /**
+     * Lee una fotografía `activo|boleto|seguro` (anterior a las clases) o
+     * `activo|boleto|seguro|id:precio,id:precio`. Null si no se puede leer.
+     *
+     * @return array{activo: bool, boleto: int, seguro: int, clases: array<int, int>}|null
+     */
+    public static function parseSnapshot(?string $snapshot): ?array
     {
-        return ($base + ($withChild ? $insurance : 0)) * ($isRoundTrip ? 2 : 1);
+        $parts = explode('|', (string) $snapshot);
+
+        if (! in_array(count($parts), [3, 4], true)
+            || ! in_array($parts[0], ['0', '1'], true)
+            || ! ctype_digit($parts[1])
+            || ! ctype_digit($parts[2])) {
+            return null;
+        }
+
+        $classes = [];
+
+        foreach (array_filter(explode(',', $parts[3] ?? '')) as $pair) {
+            [$id, $price] = array_pad(explode(':', $pair, 2), 2, '');
+
+            if (! ctype_digit($id) || ! ctype_digit($price)) {
+                return null;
+            }
+
+            $classes[(int) $id] = (int) $price;
+        }
+
+        return ['activo' => $parts[0] === '1', 'boleto' => (int) $parts[1], 'seguro' => (int) $parts[2], 'clases' => $classes];
+    }
+
+    /**
+     * ¿La configuración de precios sigue siendo la que vio el vendedor? Como
+     * antes de las clases, el precio fijo prendido o apagado, el precio del
+     * boleto y el seguro tienen que coincidir exactos (aunque ningún pasajero
+     * los use). Además tiene que coincidir el precio de cada clase que usa la
+     * venta; las que no usa no se comparan. Con el precio fijo apagado antes
+     * y ahora, los montos no importan.
+     *
+     * @param  list<int|null>  $usedSeatClassIds  Clases de los tramos de la venta (null = "Normal").
+     */
+    public static function snapshotMatchesCurrent(?string $snapshot, array $usedSeatClassIds): bool
+    {
+        $seen = self::parseSnapshot($snapshot);
+        $current = self::parseSnapshot(self::snapshot());
+
+        if ($seen === null) {
+            return ! $current['activo'];
+        }
+
+        if (! $seen['activo'] && ! $current['activo']) {
+            return true;
+        }
+
+        if ($seen['activo'] !== $current['activo'] || $seen['boleto'] !== $current['boleto'] || $seen['seguro'] !== $current['seguro']) {
+            return false;
+        }
+
+        foreach (array_unique(array_filter($usedSeatClassIds, fn (?int $id): bool => $id !== null)) as $seatClassId) {
+            if (($seen['clases'][$seatClassId] ?? null) !== ($current['clases'][$seatClassId] ?? null)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -215,16 +348,98 @@ final class FixedTicketPrice
     }
 
     /**
-     * Fotografía de la configuración vigente (`activo|base|seguro`). La venta
-     * la guarda al abrirse y la emisión la compara para detectar que alguien
-     * cambió los precios con la venta abierta.
+     * Fotografía de la configuración vigente (`activo|boleto|seguro|clases`,
+     * con las clases como `id:precio` ordenadas por id). La venta la guarda
+     * al abrirse y la emisión la compara para detectar que alguien cambió los
+     * precios con la venta abierta.
      */
     public static function snapshot(): string
     {
+        $classes = collect(self::periodFor(today())['clases'] ?? [])
+            ->map(fn (int $price, int $id): string => "{$id}:{$price}")
+            ->implode(',');
+
         return implode('|', [
             self::isActive() ? '1' : '0',
             self::basePrice(),
             self::childInsurance(),
+            $classes,
         ]);
+    }
+
+    /**
+     * Clases sin precio en el período vigente o en alguno futuro (los pasados
+     * no cuentan). Es la regla única que usan Parámetros, al guardar los
+     * períodos, y el diseñador de asientos, al guardar el plano. Sin período
+     * vigente, cuentan todos los futuros.
+     *
+     * @param  array<int|string, array{desde?: mixed, clases?: mixed}>  $periods
+     * @param  list<int>  $seatClassIds
+     * @return array<int|string, list<int>> Por cada período (con su clave en `$periods`), los ids de clase sin precio.
+     */
+    public static function missingClassPrices(array $periods, array $seatClassIds, ?CarbonInterface $today = null): array
+    {
+        $froms = array_column($periods, 'desde');
+        $missing = [];
+
+        foreach ($periods as $key => $period) {
+            if (! self::periodRequiresClassPrices($period['desde'] ?? null, $froms, $today)) {
+                continue;
+            }
+
+            $prices = is_array($period['clases'] ?? null) ? $period['clases'] : [];
+            $absent = array_values(array_filter(
+                $seatClassIds,
+                fn (int $id): bool => ! is_numeric($prices[$id] ?? null) || (int) $prices[$id] < 1,
+            ));
+
+            if ($absent !== []) {
+                $missing[$key] = $absent;
+            }
+        }
+
+        return $missing;
+    }
+
+    /**
+     * ¿Un período tiene que tener precio para las clases en uso? Sí si es el
+     * vigente o uno futuro, entre todos los "desde" de la grilla. Los pasados
+     * no se exigen: ya no se vende con ellos.
+     *
+     * @param  list<mixed>  $allFroms  Los "desde" (`Y-m-d`) de todos los períodos.
+     */
+    public static function periodRequiresClassPrices(mixed $from, array $allFroms, ?CarbonInterface $today = null): bool
+    {
+        if (! is_string($from) || $from === '') {
+            return false;
+        }
+
+        $day = ($today ?? today())->copy()->timezone(config('app.timezone'))->format('Y-m-d');
+        $currentFrom = collect($allFroms)
+            ->filter(fn (mixed $value): bool => is_string($value) && $value !== '' && $value <= $day)
+            ->max();
+
+        return $from >= ($currentFrom ?? $day);
+    }
+
+    /**
+     * Clases de la lista sin precio en los períodos guardados (vigente o
+     * futuros). Con el precio fijo apagado, ninguna: la clase es solo
+     * informativa.
+     *
+     * @param  list<int>  $seatClassIds
+     * @return list<int>
+     */
+    public static function classesWithoutPrice(array $seatClassIds): array
+    {
+        $seatClassIds = array_values(array_unique($seatClassIds));
+
+        if (! self::isActive() || $seatClassIds === []) {
+            return [];
+        }
+
+        $missing = self::missingClassPrices(Setting::precioFijoPeriodos(), $seatClassIds);
+
+        return array_values(array_unique(array_merge([], ...array_values($missing))));
     }
 }

@@ -42,7 +42,7 @@ class ConvertFixedPriceToPeriodsMigrationTest extends TestCase
         $this->migration()->up();
 
         $this->assertTrue(Setting::precioFijoActivo());
-        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800, 'clases' => []]], Setting::precioFijoPeriodos());
         $this->assertSame(5800, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
         $this->assertSame(10000, FixedTicketPrice::forPassage(withChild: false, isRoundTrip: true));
 
@@ -57,7 +57,7 @@ class ConvertFixedPriceToPeriodsMigrationTest extends TestCase
 
         $this->migration()->up();
 
-        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 0]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 0, 'clases' => []]], Setting::precioFijoPeriodos());
     }
 
     public function test_el_precio_fijo_nunca_configurado_queda_apagado_y_sin_periodos(): void
@@ -87,7 +87,7 @@ class ConvertFixedPriceToPeriodsMigrationTest extends TestCase
 
         $this->migration()->up();
 
-        $this->assertSame([['desde' => '2026-11-01', 'boleto' => 9000, 'seguro' => 100]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-01', 'boleto' => 9000, 'seguro' => 100, 'clases' => []]], Setting::precioFijoPeriodos());
     }
 
     public function test_down_borra_los_periodos_y_conserva_las_claves_viejas(): void

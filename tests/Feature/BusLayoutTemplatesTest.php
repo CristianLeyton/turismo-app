@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\Seats\Pages\ManageSeats;
+use App\Filament\Resources\Seats\SeatResource;
 use App\Models\Bus;
 use App\Models\BusLayoutTemplate;
 use App\Models\Location;
@@ -14,7 +16,10 @@ use App\Models\Seat;
 use App\Models\Ticket;
 use App\Models\Trip;
 use App\Services\BusLayoutService;
+use Filament\Schemas\Schema;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Schema as DatabaseSchema;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 /**
@@ -34,8 +39,8 @@ class BusLayoutTemplatesTest extends TestCase
 
         app(BusLayoutService::class)->saveLayout($bus, [
             'seats' => [
-                ['id' => null, 'seat_number' => '1', 'floor' => 1, 'row' => 0, 'column' => 0, 'position' => null, 'seat_type' => 'normal', 'is_active' => true],
-                ['id' => null, 'seat_number' => '2', 'floor' => 1, 'row' => 0, 'column' => 1, 'position' => null, 'seat_type' => 'normal', 'is_active' => true],
+                ['id' => null, 'seat_number' => '1', 'floor' => 1, 'row' => 0, 'column' => 0, 'position' => null, 'is_active' => true],
+                ['id' => null, 'seat_number' => '2', 'floor' => 1, 'row' => 0, 'column' => 1, 'position' => null, 'is_active' => true],
             ],
             'areas' => [
                 ['floor' => 1, 'area_type' => 'bathroom', 'label' => 'BAÑO', 'row_start' => 1, 'row_end' => 1, 'col_start' => 2, 'col_end' => 3],
@@ -68,6 +73,8 @@ class BusLayoutTemplatesTest extends TestCase
     {
         $this->actingAs(\App\Models\User::factory()->superAdmin()->create());
 
+        // Plantilla guardada cuando los asientos tenían "seat_type": se
+        // aplica igual y el campo viejo se ignora.
         BusLayoutTemplate::create([
             'name' => 'Plantilla 2 pisos',
             'floors' => 2,
@@ -93,6 +100,18 @@ class BusLayoutTemplatesTest extends TestCase
         $this->assertDatabaseHas('bus_layout_areas', ['bus_id' => $bus->id, 'label' => 'EQUIPAJE']);
         // seat_count recalculado por el servicio.
         $this->assertSame(2, (int) $bus->fresh()->seat_count);
+    }
+
+    public function test_el_formulario_de_asientos_ya_no_tiene_el_tipo_de_asiento(): void
+    {
+        $this->actingAs(\App\Models\User::factory()->superAdmin()->create());
+
+        $fields = SeatResource::form(Schema::make(Livewire::test(ManageSeats::class)->instance()))
+            ->getFlatFields(withHidden: true);
+
+        $this->assertArrayNotHasKey('seat_type', $fields);
+        $this->assertArrayHasKey('seat_number', $fields);
+        $this->assertFalse(DatabaseSchema::hasColumn('seats', 'seat_type'));
     }
 
     public function test_aplicar_plantilla_a_colectivo_con_asientos_vendidos_falla(): void

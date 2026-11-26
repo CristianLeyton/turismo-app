@@ -128,9 +128,7 @@ class RescheduleTicket extends ResourcePage
                 ->color(fn (): string => $this->isOpenDateMode() ? 'warning' : 'success')
                 ->icon('heroicon-m-check-circle')
                 ->requiresConfirmation()
-                ->modalDescription(fn (): ?string => $this->isOpenDateMode()
-                    ? 'El boleto queda sin fecha ni asiento y el asiento se libera en el viaje actual.'
-                    : null)
+                ->modalDescription(fn (): ?string => $this->confirmationDescription())
                 ->disabled(function () {
                     // Fecha abierta: no hay fecha, horario ni asiento que elegir.
                     if ($this->isOpenDateMode()) {
@@ -161,6 +159,31 @@ class RescheduleTicket extends ResourcePage
     }
 
     /**
+     * Texto del modal de confirmación. Con "Cambiar de clase" muestra la
+     * diferencia de precio: el selector no sincroniza el asiento en cada clic,
+     * así que este es el primer momento en que el servidor lo conoce.
+     */
+    private function confirmationDescription(): ?string
+    {
+        if ($this->isOpenDateMode()) {
+            return 'El boleto queda sin fecha ni asiento y el asiento se libera en el viaje actual.';
+        }
+
+        $state = $this->form->getRawState();
+
+        if (! ($state['change_class'] ?? false)) {
+            return null;
+        }
+
+        $summary = TicketRescheduleForm::classChangeSummary(
+            $this->targetTicket(),
+            fn (string $field): mixed => data_get($state, $field),
+        );
+
+        return $summary !== '' ? $summary : null;
+    }
+
+    /**
      * ¿El formulario está en "Dejar con fecha abierta"? Solo si la opción se
      * le ofrece a este usuario y boleto: un estado manipulado no alcanza.
      */
@@ -173,6 +196,7 @@ class RescheduleTicket extends ResourcePage
     public function getFormActionsContentComponent(): \Filament\Schemas\Components\Component
     {
         return Actions::make($this->getFormActions())
+            ->key('form-actions')
             ->alignment('left')
             ->fullWidth(false);
     }
@@ -207,6 +231,13 @@ class RescheduleTicket extends ResourcePage
             $payload['return_date'] = $data['return_date'] ?? null;
             $payload['return_schedule_id'] = $data['return_schedule_id'] ?? null;
             $payload['return_seat_id'] = $data['return_seat_ids'][0] ?? null;
+        }
+
+        // Cambio de clase explícito: el servicio toma el precio de la clase
+        // nueva y, si se eligió otro, el método de pago de todo el boleto.
+        if ((bool) ($data['change_class'] ?? false)) {
+            $payload['change_class'] = true;
+            $payload['payment_method'] = $data['payment_method'] ?? null;
         }
 
         // Confirmación de contraseña (opt-in vía Configuración). El servicio

@@ -214,7 +214,7 @@ class ClientTicketAssignForm
                 ->columnSpanFull()
                 ->view('tickets.seat-selector')
                 ->visible(fn (Get $get) => filled($get('trip_id')) && Trip::find((int) $get('trip_id')) !== null)
-                ->viewData(function (Get $get, ViewField $component) {
+                ->viewData(function (Get $get, ViewField $component) use ($ticket) {
                     $trip = Trip::find((int) $get('trip_id'));
                     $sessionId = session()->getId();
 
@@ -238,6 +238,10 @@ class ClientTicketAssignForm
                         'session_id' => $sessionId,
                         'enable_reservation' => true,
                         'reservation_timeout' => 5,
+                        // El cliente no cambia de clase: solo asientos de la de su boleto.
+                        'seat_class_restriction' => $ticket->seatClassRestriction(),
+                        'seat_class_restriction_name' => $ticket->seat_class_name,
+                        'seat_class_restriction_hint' => 'Elegí otro horario o comunicate con boletería.',
                     ];
                 }),
         ];
@@ -337,12 +341,16 @@ class ClientTicketAssignForm
         }
 
         $occupiedIds = $newTrip->activeSeatedTickets()->pluck('seat_id');
+        $restriction = $ticket->seatClassRestriction();
 
         return Seat::query()
             ->where('bus_id', $newTrip->bus_id)
             ->where('is_active', true)
             ->where('seat_number', $currentSeatNumber)
             ->whereNotIn('id', $occupiedIds)
+            // Un boleto atado a su clase solo conserva el número si es de su clase.
+            ->when($restriction === 'normal', fn ($query) => $query->whereNull('seat_class_id'))
+            ->when($restriction !== null && $restriction !== 'normal', fn ($query) => $query->where('seat_class_id', (int) $restriction))
             ->first();
     }
 

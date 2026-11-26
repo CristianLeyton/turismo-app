@@ -13,6 +13,7 @@ use App\Models\RouteStop;
 use App\Models\Sale;
 use App\Models\Schedule;
 use App\Models\Seat;
+use App\Models\SeatClass;
 use App\Models\Setting;
 use App\Models\Ticket;
 use App\Models\Trip;
@@ -880,6 +881,206 @@ class TicketSettingsTest extends TestCase
     }
 
     /**
+     * Períodos tal como quedaron guardados en el JSON, sin pasar por la
+     * lectura: así se ve que un período sin clases se guarda igual que antes.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function storedPeriods(): array
+    {
+        return json_decode((string) Setting::query()->where('key', Setting::PRECIO_FIJO_PERIODOS)->value('value'), true) ?? [];
+    }
+
+    // ====================== Precio por clase de asiento ======================
+
+    /** Asigna la clase a un asiento activo de un colectivo nuevo. */
+    private function assignSeatClass(SeatClass $class, bool $active = true): void
+    {
+        $bus = Bus::create(['name' => 'Clases '.$class->id, 'plate' => 'CL'.$class->id, 'seat_count' => 1, 'floors' => 1]);
+        Seat::create(['bus_id' => $bus->id, 'seat_number' => 1, 'floor' => '1', 'row' => 0, 'column' => 0, 'is_active' => $active, 'seat_class_id' => $class->id]);
+    }
+
+    public function test_la_grilla_muestra_una_columna_por_clase(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        SeatClass::factory()->create(['name' => 'Planta baja']);
+        SeatClass::factory()->create(['name' => 'Planta alta']);
+        Setting::set(Setting::PRECIO_FIJO_ACTIVO, '1');
+        $this->setFixedPricePeriods([['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000]]);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->assertSeeInOrder(['Desde', 'Precio del boleto', 'Planta alta', 'Planta baja', 'Seguro para menores']);
+    }
+
+    public function test_sin_clases_la_grilla_y_el_guardado_quedan_como_antes(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        Setting::set(Setting::PRECIO_FIJO_ACTIVO, '1');
+        $this->setFixedPricePeriods([['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000]]);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->assertDontSee('Planta baja')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000]], $this->storedPeriods());
+        $this->assertSame(16000, FixedTicketPrice::forPassage(withChild: false, isRoundTrip: false));
+        $this->assertSame(44000, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: true));
+    }
+
+    public function test_se_guarda_y_se_relee_el_precio_de_cada_clase(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $alta = SeatClass::factory()->create(['name' => 'Planta alta']);
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', ['a' => $this->period('2026-11-20', '16000', '6000') + ['clases' => [$alta->id => '14000', $baja->id => '']]])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(
+            [['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000, 'clases' => [$alta->id => 14000]]],
+            Setting::precioFijoPeriodos(),
+        );
+
+        $reloaded = Livewire::test(TicketSettings::class);
+        $key = $this->periodKey($reloaded, '2026-11-20');
+        $reloaded
+            ->assertSet("data.precio_fijo_periodos.{$key}.clases.{$alta->id}", 14000)
+            ->assertSet("data.precio_fijo_periodos.{$key}.clases.{$baja->id}", null);
+    }
+
+    public function test_el_precio_de_una_clase_no_acepta_centavos(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', ['a' => $this->period('2026-11-20') + ['clases' => [$baja->id => '18000.50']]])
+            ->call('save')
+            ->assertHasErrors(["data.precio_fijo_periodos.a.clases.{$baja->id}" => 'El monto tiene que ser un número entero, sin centavos.']);
+
+        $this->assertSame([], Setting::precioFijoPeriodos());
+    }
+
+    public function test_una_clase_en_uso_sin_precio_en_el_vigente_no_guarda(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+        $this->assignSeatClass($baja);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        $component = Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', ['a' => $this->period('2026-11-20') + ['clases' => [$baja->id => '']]])
+            ->call('save');
+
+        $this->assertSame(
+            ['Planta baja está asignada a asientos: cargá su precio.'],
+            $component->errors()->get("data.precio_fijo_periodos.a.clases.{$baja->id}"),
+        );
+        $this->assertFalse(Setting::precioFijoActivo());
+    }
+
+    public function test_una_clase_en_uso_sin_precio_en_un_periodo_futuro_no_guarda(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+        $this->assignSeatClass($baja);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        $component = Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', [
+                'a' => $this->period('2026-11-20') + ['clases' => [$baja->id => '18000']],
+                'b' => $this->period('2026-12-02') + ['clases' => [$baja->id => null]],
+            ])
+            ->call('save')
+            ->assertHasNoErrors(["data.precio_fijo_periodos.a.clases.{$baja->id}"]);
+
+        $this->assertSame(
+            ['Planta baja está asignada a asientos: cargá su precio.'],
+            $component->errors()->get("data.precio_fijo_periodos.b.clases.{$baja->id}"),
+        );
+
+        $this->assertSame([], Setting::precioFijoPeriodos());
+    }
+
+    public function test_un_periodo_pasado_sin_precio_de_clase_se_guarda(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $baja = SeatClass::factory()->create(['name' => 'Planta baja']);
+        $this->assignSeatClass($baja);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', [
+                'a' => $this->period('2026-11-01') + ['clases' => [$baja->id => '']],
+                'b' => $this->period('2026-11-20') + ['clases' => [$baja->id => '18000']],
+            ])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(
+            [['desde' => '2026-11-01', 'boleto' => 5000, 'seguro' => 800], ['desde' => '2026-11-20', 'boleto' => 5000, 'seguro' => 800, 'clases' => [$baja->id => 18000]]],
+            $this->storedPeriods(),
+        );
+    }
+
+    public function test_una_clase_sin_asientos_activos_puede_quedar_sin_precio(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $cama = SeatClass::factory()->create(['name' => 'Cama']);
+        $this->assignSeatClass($cama, active: false);
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.precio_fijo_activo', true)
+            ->set('data.precio_fijo_periodos', ['a' => $this->period('2026-11-20') + ['clases' => [$cama->id => '']]])
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertTrue(Setting::precioFijoActivo());
+    }
+
+    public function test_el_precio_de_una_clase_borrada_deja_de_guardarse(): void
+    {
+        Carbon::setTestNow('2026-11-21 10:00');
+        $cama = SeatClass::factory()->create(['name' => 'Cama']);
+        Setting::set(Setting::PRECIO_FIJO_ACTIVO, '1');
+        $this->setFixedPricePeriods([['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000, 'clases' => [$cama->id => 25000]]]);
+        $ticket = $this->ticketWithClass($cama);
+        $cama->delete();
+        $this->actingAs($this->fixedPriceAdmin());
+
+        Livewire::test(TicketSettings::class)
+            ->assertDontSee('Cama')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 16000, 'seguro' => 6000]], $this->storedPeriods());
+        $this->assertSame(25000, $ticket->fresh()->seat_class_price);
+        $this->assertSame('Cama', $ticket->fresh()->seat_class_name);
+    }
+
+    /** Boleto ya vendido que registró la clase. */
+    private function ticketWithClass(SeatClass $class): Ticket
+    {
+        $ticket = $this->legacyTicketSoldAt('2026-11-20 10:00:00', Ticket::PRICE_MODE_FIXED);
+        $ticket->update(['seat_class_id' => $class->id, 'seat_class_name' => $class->name, 'seat_class_price' => 25000]);
+
+        return $ticket->fresh();
+    }
+
+    /**
      * La grilla muestra el aviso de cobertura de hoy. Se compara el texto en
      * el error bag: `assertHasErrors` corta el mensaje en los dos puntos.
      */
@@ -940,7 +1141,7 @@ class TicketSettingsTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertTrue(Setting::precioFijoActivo());
-        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-21', 'boleto' => 5000, 'seguro' => 800]], $this->storedPeriods());
         $this->assertSame(5800, FixedTicketPrice::forPassage(withChild: true, isRoundTrip: false));
     }
 
@@ -1039,7 +1240,7 @@ class TicketSettingsTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertFalse(Setting::precioFijoActivo());
-        $this->assertSame($periods, Setting::precioFijoPeriodos());
+        $this->assertSame($periods, $this->storedPeriods());
 
         Livewire::test(TicketSettings::class)
             ->set('data.precio_fijo_activo', true)
@@ -1061,7 +1262,7 @@ class TicketSettingsTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertFalse(Setting::precioFijoActivo());
-        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 5000, 'seguro' => 800]], $this->storedPeriods());
     }
 
     public function test_prender_el_precio_fijo_sin_periodos_no_guarda_nada(): void
@@ -1213,7 +1414,7 @@ class TicketSettingsTest extends TestCase
             ->call('save')
             ->tap(fn (Testable $component) => $this->assertNoCurrentPeriodError($component));
 
-        $this->assertSame($periods, Setting::precioFijoPeriodos());
+        $this->assertSame($periods, $this->storedPeriods());
     }
 
     public function test_mover_el_desde_del_periodo_vigente_hacia_adelante_no_guarda(): void
@@ -1285,7 +1486,7 @@ class TicketSettingsTest extends TestCase
 
         $this->assertSame(8, Setting::ventaLimiteHoras());
         $this->assertTrue(Setting::precioFijoActivo());
-        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 5000, 'seguro' => 800]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 5000, 'seguro' => 800]], $this->storedPeriods());
     }
 
     public function test_sin_el_permiso_un_pedido_manipulado_no_cambia_el_precio_fijo(): void
@@ -2288,7 +2489,7 @@ class TicketSettingsTest extends TestCase
 
         $component->call('save')->assertHasNoErrors();
 
-        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000]], Setting::precioFijoPeriodos());
+        $this->assertSame([['desde' => '2026-11-20', 'boleto' => 70000, 'seguro' => 5000]], $this->storedPeriods());
     }
 
     public function test_cancelar_el_borrado_deja_la_grilla_como_estaba(): void

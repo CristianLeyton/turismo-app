@@ -1549,6 +1549,7 @@ class TicketForm
                                                 'seat_ids' => $selectedSeats,
                                                 'passengers_count' => $requiredSeats,
                                                 'fieldId' => 'seat_ids',
+                                                'class_sale_pricing' => true,
                                                 'session_id' => $sessionId,
                                                 'enable_reservation' => true,
                                                 'reservation_timeout' => 5,
@@ -1564,6 +1565,7 @@ class TicketForm
                                     'seat_ids' => $selectedSeats,
                                     'passengers_count' => $requiredSeats,
                                     'fieldId' => 'seat_ids',
+                                    'class_sale_pricing' => true,
                                     'session_id' => $sessionId,
                                     'enable_reservation' => true,
                                     'reservation_timeout' => 5,
@@ -1845,6 +1847,7 @@ class TicketForm
                                                 'seat_ids' => $selectedSeats,
                                                 'passengers_count' => $requiredSeats,
                                                 'fieldId' => 'return_seat_ids',
+                                                'class_sale_pricing' => true,
                                                 'session_id' => $sessionId,
                                                 'enable_reservation' => true,
                                                 'reservation_timeout' => 5,
@@ -1860,6 +1863,7 @@ class TicketForm
                                     'seat_ids' => $selectedSeats,
                                     'passengers_count' => $requiredSeats,
                                     'fieldId' => 'return_seat_ids',
+                                    'class_sale_pricing' => true,
                                     'session_id' => $sessionId,
                                     'enable_reservation' => true,
                                     'reservation_timeout' => 5,
@@ -2231,6 +2235,15 @@ class TicketForm
                                 Hidden::make('passenger_number')
                                     ->dehydrated(),
 
+                                // Un tramo sin fecha no tiene asiento: si el colectivo tiene
+                                // clases, se elige acá la clase que se cobra y en la que va a
+                                // viajar cuando se le asigne la fecha.
+                                Grid::make(2)
+                                    ->schema([
+                                        self::pendingLegClassSelect('outbound_seat_class', 'Clase de la ida', 'sell_without_date_ida'),
+                                        self::pendingLegClassSelect('return_seat_class', 'Clase de la vuelta', 'sell_without_date_vuelta'),
+                                    ]),
+
                                 Grid::make(2)
                                     ->schema([
                                         // Con precio fijo el precio se calcula y no se edita: el
@@ -2239,13 +2252,10 @@ class TicketForm
                                         TextEntry::make('fixed_price_preview')
                                             ->label('Precio')
                                             ->state(fn (Get $get): ?string => self::fixedPriceLabel($get))
-                                            ->helperText(fn (Get $get): ?string => self::legBreakdown(
-                                                FixedTicketPrice::fromSnapshot(
-                                                    $get('../../fixed_price_snapshot'),
-                                                    (bool) $get('travels_with_child'),
-                                                    (bool) $get('../../is_round_trip'),
-                                                ),
-                                                (bool) $get('../../is_round_trip'),
+                                            ->helperText(fn (Get $get): ?string => self::fixedLegBreakdown(
+                                                $get('../../fixed_price_snapshot'),
+                                                (bool) $get('travels_with_child'),
+                                                self::passengerLegClasses($get),
                                             ))
                                             ->color('primary')
                                             ->size(TextSize::Large)
@@ -2581,18 +2591,152 @@ class TicketForm
     }
 
     /**
+     * Clase de cada tramo de un pasajero de la venta: la del asiento elegido
+     * o, en un tramo sin fecha, la elegida en el paso Pasajeros. Sin clase
+     * (o sin elegir todavía) el tramo es "Normal" (id y nombre null). Es la
+     * misma regla que usa la emisión.
+     *
+     * @param  Closure(string): mixed  $root  Lee un campo de la raíz del formulario.
+     * @param  array<string, mixed>  $passenger
+     * @return list<array{seat_class_id: ?int, seat_class_name: ?string}>
+     */
+    public static function saleLegClasses(Closure $root, array $passenger, int $position): array
+    {
+        $legFields = [['sell_without_date_ida', 'seat_ids', 'outbound_seat_class']];
+
+        if ((bool) $root('is_round_trip')) {
+            $legFields[] = ['sell_without_date_vuelta', 'return_seat_ids', 'return_seat_class'];
+        }
+
+        $normal = ['seat_class_id' => null, 'seat_class_name' => null];
+        $legs = [];
+
+        foreach ($legFields as [$pendingField, $seatsField, $classField]) {
+            if ((bool) $root($pendingField)) {
+                $chosen = (string) ($passenger[$classField] ?? '');
+                $options = filled($root('bus_id')) ? Bus::seatClassOptions((int) $root('bus_id')) : [];
+
+                $legs[] = $chosen !== 'normal' && isset($options[$chosen])
+                    ? ['seat_class_id' => (int) $chosen, 'seat_class_name' => $options[$chosen]]
+                    : $normal;
+
+                continue;
+            }
+
+            $seatIds = $root($seatsField);
+            $seatIds = is_string($seatIds) ? (json_decode($seatIds, true) ?? []) : (array) $seatIds;
+            $seatId = array_values($seatIds)[$position] ?? null;
+            $seat = filled($seatId) ? Seat::query()->with('seatClass')->find($seatId) : null;
+
+            $legs[] = $seat?->seatClass
+                ? ['seat_class_id' => $seat->seat_class_id, 'seat_class_name' => $seat->seatClass->name]
+                : $normal;
+        }
+
+        return $legs;
+    }
+
+    /**
+     * Clase de un tramo sin fecha, entre las clases con asientos activos del
+     * colectivo de la venta. Solo aparece (y es obligatoria) si ese tramo va
+     * sin fecha y el colectivo tiene clases; si no, el tramo es "Normal".
+     */
+    private static function pendingLegClassSelect(string $name, string $label, string $pendingField): Select
+    {
+        $options = fn (Get $get): array => filled($get('../../bus_id')) ? Bus::seatClassOptions((int) $get('../../bus_id')) : [];
+
+        return Select::make($name)
+            ->label($label)
+            ->options($options)
+            ->placeholder('Elegí la clase')
+            ->visible(fn (Get $get): bool => (bool) $get("../../{$pendingField}")
+                && ($pendingField === 'sell_without_date_ida' || (bool) $get('../../is_round_trip'))
+                && $options($get) !== [])
+            ->required()
+            ->in(fn (Get $get): array => array_map('strval', array_keys($options($get))))
+            ->live()
+            ->helperText('Al asignarle la fecha, va a viajar en un asiento de esta clase.')
+            ->validationMessages([
+                'required' => 'Elegí la '.mb_strtolower($label).'.',
+                'in' => 'La clase elegida no existe en este colectivo.',
+            ]);
+    }
+
+    /**
+     * Tramos de un pasajero desde un campo de su ítem del repeater.
+     *
+     * @return list<array{seat_class_id: ?int, seat_class_name: ?string}>
+     */
+    private static function passengerLegClasses(Get $get): array
+    {
+        return self::saleLegClasses(
+            fn (string $key): mixed => $get("../../{$key}"),
+            [
+                'outbound_seat_class' => $get('outbound_seat_class'),
+                'return_seat_class' => $get('return_seat_class'),
+            ],
+            max(0, (int) $get('passenger_number') - 1),
+        );
+    }
+
+    /**
      * Precio calculado de un pasajero (desde un campo de su ítem del
-     * repeater), con la fotografía del precio fijo que guardó la venta.
+     * repeater), con la fotografía del precio fijo que guardó la venta: la
+     * suma del precio de la clase de cada tramo. En solo ida nombra la clase
+     * si no es "Normal", por ejemplo "Planta baja · $18.000,00".
      */
     public static function fixedPriceLabel(Get $get): ?string
     {
-        $price = FixedTicketPrice::fromSnapshot(
+        return self::fixedPassageLabel(
             $get('../../fixed_price_snapshot'),
             (bool) $get('travels_with_child'),
-            (bool) $get('../../is_round_trip'),
+            self::passengerLegClasses($get),
         );
+    }
 
-        return $price === null ? null : '$'.number_format($price, 2, ',', '.');
+    /**
+     * @param  list<array{seat_class_id: ?int, seat_class_name: ?string}>  $legs
+     */
+    public static function fixedPassageLabel(?string $snapshot, bool $withChild, array $legs): ?string
+    {
+        $price = FixedTicketPrice::passageFromSnapshot($snapshot, $withChild, array_column($legs, 'seat_class_id'));
+
+        if ($price === null) {
+            return null;
+        }
+
+        $amount = '$'.number_format($price, 2, ',', '.');
+        $className = count($legs) === 1 ? $legs[0]['seat_class_name'] : null;
+
+        return $className === null ? $amount : "{$className} · {$amount}";
+    }
+
+    /**
+     * Desglose de un pasaje de ida y vuelta con precio fijo: el precio de
+     * cada tramo según su clase, por ejemplo "Ida Planta alta $14.000 ·
+     * Vuelta Planta baja $18.000". Los tramos "Normal" no nombran la clase.
+     *
+     * @param  list<array{seat_class_id: ?int, seat_class_name: ?string}>  $legs
+     */
+    public static function fixedLegBreakdown(?string $snapshot, bool $withChild, array $legs): ?string
+    {
+        if (count($legs) < 2) {
+            return null;
+        }
+
+        $parts = [];
+
+        foreach (['Ida', 'Vuelta'] as $i => $label) {
+            $price = FixedTicketPrice::legFromSnapshot($snapshot, $legs[$i]['seat_class_id'], $withChild);
+
+            if ($price === null) {
+                return null;
+            }
+
+            $parts[] = trim("{$label} ".($legs[$i]['seat_class_name'] ?? '')).' '.self::money((float) $price);
+        }
+
+        return implode(' · ', $parts);
     }
 
     /**

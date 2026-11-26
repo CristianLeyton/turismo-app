@@ -41,7 +41,9 @@
 
         if ($returnTicket) {
             $returnLegTrip = $returnTicket->trip;
-            $returnLegSeat = $returnTicket->seat?->seat_number;
+            $returnLegSeat = $returnTicket->seat?->seat_number !== null
+                ? \App\Models\Ticket::seatWithClass($returnTicket->seat->seat_number, $returnTicket->seatClassLabel())
+                : null;
             $returnLegDeparture = $returnTicket->getBoardingDepartureTime() ?? $returnLegTrip?->schedule?->departure_time;
             $returnLegArrival = $returnTicket->getBoardingArrivalTime() ?? $returnLegTrip?->schedule?->arrival_time;
         } elseif ($record->return_trip_id && $record->returnTrip) {
@@ -120,7 +122,7 @@
                     {{ $seatLabel }}
                 </div>
                 <div class="text-3xl font-bold text-primary-600 dark:text-primary-400">
-                    {{ $record?->seat?->seat_number ?? ($record?->isPendingDate() ? 'A asignar' : '—') }}
+                    {{ $record?->seat?->seat_number ?? ($record?->isPendingDate() ? 'A asignar' : '—') }}@if ($record?->seatClassLabel())<span class="text-lg font-semibold"> · {{ $record->seatClassLabel() }}</span>@endif
                 </div>
             </div>
         </div>

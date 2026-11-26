@@ -326,19 +326,24 @@
                             </div>
                             <div class="text-lg font-semibold text-primary-600 dark:text-primary-400">
                                 @php
-                                    // Con precio fijo se muestra el calculado, no lo que traiga el formulario.
-                                    $fixedPrice = \App\Support\FixedTicketPrice::fromSnapshot(
-                                        $get('fixed_price_snapshot'),
-                                        (bool) ($passenger['travels_with_child'] ?? false),
-                                        (bool) $get('is_round_trip'),
+                                    // Con precio fijo se muestra el calculado (la clase de cada
+                                    // tramo), no lo que traiga el formulario.
+                                    $saleLegs = \App\Filament\Resources\Tickets\Schemas\TicketForm::saleLegClasses(
+                                        fn (string $key): mixed => $get($key),
+                                        $passenger,
+                                        max(0, (int) ($passenger['passenger_number'] ?? ($loop->index + 1)) - 1),
                                     );
+                                    $withChild = (bool) ($passenger['travels_with_child'] ?? false);
+                                    $fixedLabel = \App\Filament\Resources\Tickets\Schemas\TicketForm::fixedPassageLabel($get('fixed_price_snapshot'), $withChild, $saleLegs);
+                                    $legBreakdown = $fixedLabel !== null
+                                        ? \App\Filament\Resources\Tickets\Schemas\TicketForm::fixedLegBreakdown($get('fixed_price_snapshot'), $withChild, $saleLegs)
+                                        : \App\Filament\Resources\Tickets\Schemas\TicketForm::legBreakdown(
+                                            isset($passenger['price']) && is_numeric($passenger['price']) ? (float) $passenger['price'] : null,
+                                            (bool) $get('is_round_trip'),
+                                        );
                                 @endphp
-                                @php
-                                    $passagePrice = $fixedPrice ?? (isset($passenger['price']) && is_numeric($passenger['price']) ? (float) $passenger['price'] : null);
-                                    $legBreakdown = \App\Filament\Resources\Tickets\Schemas\TicketForm::legBreakdown($passagePrice, (bool) $get('is_round_trip'));
-                                @endphp
-                                @if ($fixedPrice !== null)
-                                    ${{ number_format($fixedPrice, 2, ',', '.') }}
+                                @if ($fixedLabel !== null)
+                                    {{ $fixedLabel }}
                                 @else
                                     ${{ isset($passenger['price']) && is_numeric($passenger['price'])
                                         ? number_format($passenger['price'], 2, ',', '.')

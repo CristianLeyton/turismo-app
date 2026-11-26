@@ -302,6 +302,7 @@ class TicketAuditTable
         TicketEdit::FIELD_PRICE,
         TicketEdit::FIELD_PAYMENT_METHOD,
         'observation',
+        TicketEdit::FIELD_SEAT_CLASS,
     ];
 
     /**

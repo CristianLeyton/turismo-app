@@ -126,15 +126,6 @@ class SeatResource extends Resource
                     ])
                     ->helperText('Posición relativa del asiento'),
 
-                Select::make('seat_type')
-                    ->label('Tipo de asiento')
-                    ->options([
-                        'normal' => 'Normal',
-                        'special' => 'Especial',
-                        'disabled' => 'Deshabilitado',
-                    ])
-                    ->default('normal'),
-
                 Toggle::make('is_active')
                     ->label('Activo')
                     ->required(),
@@ -173,10 +164,6 @@ class SeatResource extends Resource
                     ->toggleable(),
                 TextColumn::make('position')
                     ->label('Posición')
-                    ->sortable()
-                    ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('seat_type')
-                    ->label('Tipo')
                     ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 ToggleColumn::make('is_active')

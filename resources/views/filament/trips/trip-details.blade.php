@@ -251,7 +251,7 @@
 
                                     <td class="text-sm md:table-cell md:px-4 md:py-2 md:text-center">
                                         @if ($isAdult && is_numeric($passenger['seat_number']))
-                                            <span class="inline-block rounded-lg bg-primary-500/10 px-2 py-1 text-xs font-semibold text-primary-700 dark:text-primary-400">Asiento {{ $passenger['seat_number'] }}</span>
+                                            <span class="inline-block rounded-lg bg-primary-500/10 px-2 py-1 text-xs font-semibold text-primary-700 dark:text-primary-400">Asiento {{ \App\Models\Ticket::seatWithClass($passenger['seat_number'], $passenger['seat_class'] ?? null) }}</span>
                                         @elseif (! $isAdult)
                                             <span class="hidden text-xs text-gray-500 md:inline dark:text-gray-400">No ocupa</span>
                                         @else

@@ -16,6 +16,11 @@
     ];
 
     $floorName = fn (int $f): string => $f === 1 ? 'Planta baja' : ($f === 2 ? 'Planta alta' : "Piso {$f}");
+
+    // Clases de asiento: la franja de color abajo del asiento no pisa los
+    // colores de estado (libre, vendido, inactivo).
+    $seatClasses = $this->seatClasses();
+    $classStripe = fn (?\App\Models\SeatClass $class): string => $class ? "box-shadow: inset 0 -5px 0 {$class->color}" : '';
 @endphp
 
 <x-filament-panels::page>
@@ -75,6 +80,14 @@
                         : 'bg-white text-gray-600 hover:bg-gray-50 dark:bg-gray-900 dark:text-gray-300'"
                     class="px-4 py-1.5 text-sm font-medium transition"
                 >Mover</button>
+                <button
+                    type="button"
+                    x-on:click="setMode('class')"
+                    :class="mode === 'class'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-white text-gray-600 hover:bg-gray-50 dark:bg-gray-900 dark:text-gray-300'"
+                    class="px-4 py-1.5 text-sm font-medium transition"
+                >Clase</button>
             </div>
 
             <span class="text-xs text-gray-500 dark:text-gray-400" x-show="mode === 'seat'">
@@ -82,6 +95,9 @@
             </span>
             <span class="text-xs text-amber-700 dark:text-amber-400" x-show="mode === 'move'" x-cloak>
                 Clic en un asiento para elegirlo · Después, clic en una celda vacía para moverlo o en otro asiento para intercambiarlos · Esc cancela
+            </span>
+            <span class="text-xs text-sky-700 dark:text-sky-400" x-show="mode === 'class'" x-cloak>
+                Clic en un asiento para asignarle la clase elegida · Se guarda con "Guardar layout"
             </span>
             <span class="text-xs text-indigo-600 dark:text-indigo-400" x-show="mode === 'area'" x-cloak>
                 Arrastrá sobre la grilla para marcar la zona · Clic en una zona para quitarla
@@ -103,6 +119,38 @@
                 <option value="bar">Bar</option>
                 <option value="other">Otra</option>
             </select>
+
+            @if ($seatClasses->isNotEmpty())
+                <select
+                    wire:model.live="paintClass"
+                    x-show="mode === 'class'"
+                    x-cloak
+                    title="Clase que se asigna al hacer clic en un asiento"
+                    class="rounded-lg border-gray-300 text-sm dark:border-gray-600 dark:bg-gray-800"
+                >
+                    <option value="normal">Normal</option>
+                    @foreach ($seatClasses as $seatClass)
+                        <option value="{{ $seatClass->id }}">{{ $seatClass->name }}</option>
+                    @endforeach
+                </select>
+                <button
+                    type="button"
+                    wire:click="paintFloorClass"
+                    wire:loading.attr="disabled"
+                    x-show="mode === 'class'"
+                    x-cloak
+                    class="rounded-lg border border-sky-300 px-3 py-1.5 text-sm font-medium text-sky-700 hover:bg-sky-50 dark:border-sky-700 dark:text-sky-300 dark:hover:bg-sky-900/30"
+                >Aplicar a todo el piso</button>
+            @else
+                <span class="text-xs text-amber-700 dark:text-amber-400" x-show="mode === 'class'" x-cloak>
+                    Todavía no hay clases de asiento.
+                    <a
+                        href="{{ \App\Filament\Resources\SeatClasses\SeatClassResource::getUrl('index') }}"
+                        class="font-medium underline"
+                    >Creá las clases en "Clases de asiento"</a>
+                    y volvé a este colectivo.
+                </span>
+            @endif
         </div>
 
         {{-- Leyenda de colores --}}
@@ -116,6 +164,19 @@
             @endforeach
         </div>
 
+        @if ($this->seatClassesInUse()->isNotEmpty())
+            <div class="flex flex-wrap items-center gap-3">
+                <span class="text-xs font-medium text-gray-500 dark:text-gray-400">Clases:</span>
+                @foreach ($this->seatClassesInUse() as $seatClass)
+                    <span class="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300">
+                        <span class="inline-block h-1.5 w-4 rounded" style="background-color: {{ $seatClass->color }}"></span>
+                        {{ $seatClass->name }}
+                    </span>
+                @endforeach
+                <span class="text-xs text-gray-400 dark:text-gray-500">Sin franja: Normal</span>
+            </div>
+        @endif
+
         {{-- Grilla --}}
         <div class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-900 overflow-x-auto">
             <div
@@ -127,13 +188,14 @@
                         @php
                             $seat = $this->seatAt($row, $col);
                             $area = $seat ? null : $this->areaAt($row, $col);
+                            $seatClass = $seat ? $this->seatClassOf($seat) : null;
                         @endphp
 
                         @if ($seat)
                             <button
                                 type="button"
                                 wire:key="seat-{{ $seat['floor'] }}-{{ $row }}-{{ $col }}"
-                                title="Asiento {{ $seat['seat_number'] }}{{ ($seat['tickets_count'] ?? 0) > 0 ? ' — tiene boletos vendidos (se puede mover, no quitar)' : '' }}{{ $seat['is_active'] ? '' : ' — inactivo' }}"
+                                title="Asiento {{ $seat['seat_number'] }} · {{ $seatClass?->name ?? 'Normal' }}{{ ($seat['tickets_count'] ?? 0) > 0 ? ' — tiene boletos vendidos (se puede mover, no quitar)' : '' }}{{ $seat['is_active'] ? '' : ' — inactivo' }}"
                                 x-on:click="clickSeat({{ $row }}, {{ $col }})"
                                 wire:loading.attr="disabled"
                                 :class="isSelected({{ $row }}, {{ $col }})
@@ -145,6 +207,7 @@
                                         : ($seat['is_active']
                                             ? 'bg-green-100 border-green-300 text-green-800 hover:bg-green-200 dark:bg-green-900/30 dark:border-green-700 dark:text-green-200'
                                             : 'bg-gray-100 border-gray-300 text-gray-400 line-through opacity-60 dark:bg-gray-800 dark:border-gray-700') }}"
+                                style="{{ $classStripe($seatClass) }}"
                             >{{ $seat['seat_number'] }}</button>
                         @elseif($area)
                             <button
@@ -222,7 +285,7 @@
                                         {{ $seat['is_active']
                                             ? 'bg-green-100 border border-green-300 text-green-800 dark:bg-green-900/30 dark:border-green-700 dark:text-green-200'
                                             : 'bg-gray-100 border border-gray-300 text-gray-400 line-through dark:bg-gray-800 dark:border-gray-700' }}"
-                                    style="height: 24px"
+                                    style="height: 24px; {{ $classStripe($this->seatClassOf($seat)) }}"
                                 >{{ $seat['seat_number'] }}</div>
                             @elseif ($area)
                                 <div
@@ -360,6 +423,12 @@
                 },
 
                 clickSeat(row, col) {
+                    if (this.mode === 'class') {
+                        this.$wire.paintSeatClassAt(row, col);
+
+                        return;
+                    }
+
                     if (this.mode !== 'move') {
                         this.$wire.removeSeatAt(row, col);
 
@@ -376,6 +445,10 @@
                 },
 
                 clickArea(row, col) {
+                    if (this.mode === 'class') {
+                        return;
+                    }
+
                     if (this.mode !== 'move') {
                         this.$wire.removeAreaAt(row, col);
 

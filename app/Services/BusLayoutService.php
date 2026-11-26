@@ -6,6 +6,7 @@ use App\Models\Bus;
 use App\Models\BusLayoutArea;
 use App\Models\BusLayoutTemplate;
 use App\Models\Seat;
+use App\Models\SeatClass;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -87,6 +88,7 @@ class BusLayoutService
             // Asientos: sin pisar áreas, celdas únicas y detalles de(QStringLiteral)/celdas.
             $cellOwners = [];
             $seenNumbers = [];
+            $classIds = SeatClass::query()->pluck('id')->flip();
 
             foreach ($seats as $s) {
                 if (in_array($s['column'], $areaCells[$s['floor']][$s['row']] ?? [], true)) {
@@ -109,6 +111,12 @@ class BusLayoutService
                     );
                 }
                 $seenNumbers[$s['seat_number']] = true;
+
+                if ($s['seat_class_id'] !== null && ! $classIds->has($s['seat_class_id'])) {
+                    throw new \InvalidArgumentException(
+                        "La clase del asiento {$s['seat_number']} ya no existe. Elegí otra clase o dejalo en Normal.",
+                    );
+                }
             }
 
             // ── Protección de boletos vendidos ──
@@ -147,9 +155,15 @@ class BusLayoutService
                     'row' => $s['row'],
                     'column' => $s['column'],
                     'position' => $s['position'],
-                    'seat_type' => $s['seat_type'],
                     'is_active' => $s['is_active'],
                 ]);
+
+                // Solo el editor manda la clase. Las plantillas no la tienen
+                // (la clase es propia de cada colectivo): sus asientos nuevos
+                // quedan "Normal".
+                if ($s['has_seat_class']) {
+                    $seat->seat_class_id = $s['seat_class_id'];
+                }
                 $seat->save();
 
                 $keepSeatIds[] = $seat->id;
@@ -202,7 +216,6 @@ class BusLayoutService
                     'row' => $seat->row,
                     'column' => $seat->column,
                     'position' => $seat->position,
-                    'seat_type' => $seat->seat_type,
                     'is_active' => $seat->is_active,
                 ]);
             }
@@ -252,7 +265,6 @@ class BusLayoutService
                     'row' => $seat['row'],
                     'column' => $seat['column'],
                     'position' => $seat['position'],
-                    'seat_type' => $seat['seat_type'],
                     'is_active' => $seat['is_active'],
                 ];
             }
@@ -334,7 +346,7 @@ class BusLayoutService
             'row' => (int) $seat->row,
             'column' => (int) $seat->column,
             'position' => $seat->position,
-            'seat_type' => $seat->seat_type,
+            'seat_class_id' => $seat->seat_class_id,
             'is_active' => (bool) $seat->is_active,
             'tickets_count' => $seat->tickets()->count(),
         ];
@@ -419,8 +431,9 @@ class BusLayoutService
                 'row' => (int) ($raw['row'] ?? 0),
                 'column' => (int) ($raw['column'] ?? 0),
                 'position' => $raw['position'] ?? null,
-                'seat_type' => $raw['seat_type'] ?? 'normal',
                 'is_active' => (bool) ($raw['is_active'] ?? true),
+                'has_seat_class' => array_key_exists('seat_class_id', $raw),
+                'seat_class_id' => filled($raw['seat_class_id'] ?? null) ? (int) $raw['seat_class_id'] : null,
             ];
         }
 

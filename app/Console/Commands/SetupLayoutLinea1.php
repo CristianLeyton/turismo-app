@@ -18,8 +18,9 @@ class SetupLayoutLinea1 extends Command
     public function handle(): int
     {
         $bus = Bus::where('name', self::LINEA1_NAME)->first();
-        if (!$bus) {
-            $this->error('No se encontró el bus "' . self::LINEA1_NAME . '".');
+        if (! $bus) {
+            $this->error('No se encontró el bus "'.self::LINEA1_NAME.'".');
+
             return self::FAILURE;
         }
 
@@ -79,7 +80,6 @@ class SetupLayoutLinea1 extends Command
                 'row' => $layout['row'],
                 'column' => $layout['column'],
                 'position' => $layout['column'] < 2 ? 'left' : 'right',
-                'seat_type' => 'normal',
             ]);
         }
         $this->info('  ✓ Layout piso 1 (asientos 1-9) aplicado.');
@@ -106,7 +106,6 @@ class SetupLayoutLinea1 extends Command
                 'row' => $layout[0],
                 'column' => $layout[1],
                 'position' => $layout[1] < 2 ? 'left' : 'right',
-                'seat_type' => 'normal',
             ]);
         }
         $this->info('  ✓ Layout piso 2 (asientos 10-55) aplicado.');

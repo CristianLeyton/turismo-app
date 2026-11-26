@@ -46,6 +46,7 @@ class EditTicketForm
             'pet_count' => 'Cantidad de mascotas',
             'payment_method' => 'Método de pago',
             'price' => 'Precio',
+            'seat_class' => 'Clase',
             'observation' => 'Observación',
             default => $field,
         };

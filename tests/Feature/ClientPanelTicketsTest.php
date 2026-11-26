@@ -810,6 +810,129 @@ class ClientPanelTicketsTest extends TestCase
         return (string) preg_replace('/\s+/', ' ', strip_tags($schema->toHtml()));
     }
 
+    // ------------------------------------------------------------------
+    // Clases de asiento: el cliente elige dentro de la clase de su boleto
+    // ------------------------------------------------------------------
+
+    /**
+     * Boleto pendiente "fijo" registrado en "Planta baja", en un colectivo con
+     * el asiento 1 "Planta alta" y los asientos 2 y 3 "Planta baja".
+     *
+     * @return array<string, mixed>
+     */
+    private function createPendingTicketWithClass(string $dni): array
+    {
+        $f = $this->createPendingTicket($dni);
+        $alta = \App\Models\SeatClass::factory()->create(['name' => 'Planta alta']);
+        $baja = \App\Models\SeatClass::factory()->create(['name' => 'Planta baja']);
+
+        // Con fila y columna, como los deja el diseñador de asientos.
+        foreach ([1, 2, 3] as $number) {
+            Seat::where('bus_id', $f['bus']->id)->where('seat_number', $number)->update(['row' => 1, 'column' => $number - 1]);
+        }
+        Seat::where('bus_id', $f['bus']->id)->where('seat_number', 1)->update(['seat_class_id' => $alta->id]);
+        Seat::where('bus_id', $f['bus']->id)->whereIn('seat_number', [2, 3])->update(['seat_class_id' => $baja->id]);
+        $f['ticket']->update([
+            'price_mode' => Ticket::PRICE_MODE_FIXED,
+            'child_insurance' => 0,
+            'seat_class_id' => $baja->id,
+            'seat_class_name' => 'Planta baja',
+            'seat_class_price' => 15000,
+        ]);
+
+        return $f + ['alta' => $alta, 'baja' => $baja];
+    }
+
+    public function test_el_cliente_asigna_un_asiento_de_la_clase_de_su_boleto(): void
+    {
+        $f = $this->createPendingTicketWithClass('11223344');
+        $this->identify('11223344');
+        $seat = Seat::where('bus_id', $f['bus']->id)->where('seat_number', 2)->first();
+
+        app(ClientTicketAssignmentService::class)->assign($f['ticket'], [
+            'date' => '2026-10-05',
+            'schedule_id' => $f['schedule']->id,
+            'seat_id' => $seat->id,
+        ]);
+
+        $ticket = $f['ticket']->fresh();
+        $this->assertSame($seat->id, $ticket->seat_id);
+        $this->assertEquals(15000, $ticket->price);
+        $this->assertSame('Planta baja', $ticket->seat_class_name);
+    }
+
+    public function test_el_cliente_no_puede_asignar_un_asiento_de_otra_clase(): void
+    {
+        $f = $this->createPendingTicketWithClass('11223344');
+        $this->identify('11223344');
+
+        try {
+            app(ClientTicketAssignmentService::class)->assign($f['ticket'], [
+                'date' => '2026-10-05',
+                'schedule_id' => $f['schedule']->id,
+                'seat_id' => Seat::where('bus_id', $f['bus']->id)->where('seat_number', 1)->first()->id,
+                'change_class' => true,
+            ]);
+            $this->fail('Debió rechazarse.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('no es de la clase de tu boleto (Planta baja)', implode(' ', Arr::flatten($e->errors())));
+        }
+
+        $this->assertNull($f['ticket']->fresh()->trip_id);
+        $this->assertEquals(15000, $f['ticket']->fresh()->price);
+    }
+
+    public function test_el_selector_del_cliente_solo_ofrece_su_clase_y_avisa_si_no_quedan(): void
+    {
+        $f = $this->createPendingTicketWithClass('11223344');
+        $this->identify('11223344');
+
+        $text = $this->mountedModalHtml(Livewire::test(MyTickets::class)
+            ->mountTableAction('asignar_fecha', (string) $f['ticket']->id)
+            ->setTableActionData($this->chosenTrip($f, withSeat: false)));
+
+        $this->assertStringContainsString('title="Otra clase"', $text);
+        $this->assertStringContainsString('title="Asiento 2 · Planta baja"', $text);
+        $this->assertStringNotContainsString('No quedan asientos', $text);
+
+        Seat::where('bus_id', $f['bus']->id)->whereIn('seat_number', [2, 3])->update(['seat_class_id' => $f['alta']->id]);
+
+        $text = $this->mountedModalHtml(Livewire::test(MyTickets::class)
+            ->mountTableAction('asignar_fecha', (string) $f['ticket']->id)
+            ->setTableActionData($this->chosenTrip($f, withSeat: false)));
+
+        $this->assertStringContainsString('No quedan asientos de Planta baja en este viaje. Elegí otro horario o comunicate con boletería.', $text);
+    }
+
+    public function test_un_boleto_pendiente_anterior_a_las_clases_elige_cualquier_asiento(): void
+    {
+        $f = $this->createPendingTicket('11223344');
+        $alta = \App\Models\SeatClass::factory()->create(['name' => 'Planta alta']);
+        Seat::where('bus_id', $f['bus']->id)->update(['seat_class_id' => $alta->id]);
+        $this->identify('11223344');
+        $seat = Seat::where('bus_id', $f['bus']->id)->where('seat_number', 1)->first();
+
+        app(ClientTicketAssignmentService::class)->assign($f['ticket'], [
+            'date' => '2026-10-05',
+            'schedule_id' => $f['schedule']->id,
+            'seat_id' => $seat->id,
+        ]);
+
+        $this->assertSame($seat->id, $f['ticket']->fresh()->seat_id);
+        $this->assertNull($f['ticket']->fresh()->seat_class_name);
+    }
+
+    /** HTML del modal montado, sin quitar las etiquetas (para ver los tooltips). */
+    private function mountedModalHtml(object $component): string
+    {
+        \Illuminate\Support\Facades\View::share('errors', new \Illuminate\Support\ViewErrorBag);
+        \Illuminate\Support\Facades\View::share('__livewire', $component->instance());
+
+        $schema = (new \ReflectionMethod($component->instance(), 'getMountedActionSchema'))->invoke($component->instance());
+
+        return (string) preg_replace('/\s+/', ' ', $schema->toHtml());
+    }
+
     public function test_elegir_fecha_tiene_dos_pasos_el_segundo_para_reconfirmar(): void
     {
         $f = $this->createPendingTicket('11223344');

@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\ClientTicketAssignmentService;
 use App\Services\TicketRescheduleService;
 use App\Support\Permissions;
+use App\Support\ServiceDays;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
@@ -1336,7 +1337,13 @@ class TicketRescheduleServiceTest extends TestCase
         $ida = $this->createRoundTripSale('2026-10-01', '2026-10-08');
         $this->service->openDate($ida, ['scope' => 'both']);
 
-        $date = now()->addDays(10)->format('Y-m-d');
+        // Dentro de 10 días, corrido al próximo día con servicio: si no, el
+        // test falla los días en que esa fecha cae domingo.
+        $day = now()->addDays(10);
+        while (ServiceDays::blockReason($day, allowBypass: false) !== null) {
+            $day->addDay();
+        }
+        $date = $day->format('Y-m-d');
         $this->actingAs($client, 'client');
 
         app(ClientTicketAssignmentService::class)->assign($ida->fresh(), [

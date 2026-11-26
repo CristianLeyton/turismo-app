@@ -184,7 +184,7 @@ Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Pr
 - **THEN** las ventas de Juan del 10/11/2026 bajan 5000 y el 26/11/2026 no suma nada
 
 ### Requirement: Ajuste del seguro al editar el menor
-Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un seguro a ese mismo boleto, y quitarlo MUST restárselo. El otro tramo del pasaje MUST NOT cambiar. Si el boleto está registrado como "fijo", el monto MUST ser el seguro registrado en él. Si está registrado como "manual", el precio MUST NOT cambiar solo. Si no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Si el seguro es 0, el precio no cambia. Si en la misma edición se cambia a mano el precio del pasaje, el precio guardado MUST ser el cargado a mano, sin sumar ni restar el seguro.
+Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un seguro a ese mismo boleto, y quitarlo MUST restárselo. El otro tramo del pasaje MUST NOT cambiar. Si el boleto está registrado como "fijo", el monto MUST ser el seguro registrado en él. Si está registrado como "manual", el precio MUST NOT cambiar solo. Si no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Si el seguro es 0, el precio no cambia. Con el precio fijo apagado, el precio MUST NOT cambiar solo, y si el boleto no es "manual" los boletos vigentes de su pasaje MUST quedar registrados como "manual", para que al volver a prender el precio fijo no se sume ni se reste un seguro que no se cobró. Si en la misma edición se cambia a mano el precio del pasaje, el precio guardado MUST ser el cargado a mano, sin sumar ni restar el seguro.
 
 #### Scenario: Agregar el menor en la ida
 - **GIVEN** un boleto solo ida "fijo" de 5000 sin menor, con seguro registrado 800
@@ -250,6 +250,17 @@ Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un segu
 - **GIVEN** el precio fijo apagado
 - **WHEN** se edita un boleto de cualquier modo y se agrega el menor
 - **THEN** el precio no cambia solo y se puede editar a mano, como hasta ahora
+- **AND** si el boleto era "fijo" o no tenía modo de precio, los boletos vigentes de su pasaje quedan registrados como "manual"
+
+#### Scenario: Apagar y volver a prender el precio fijo
+- **GIVEN** el precio fijo apagado y un boleto solo ida "fijo" de 70000 sin menor, con seguro registrado 5000
+- **WHEN** se edita el boleto y se agrega el menor, después se prende el precio fijo y se vuelve a editar para quitar el menor
+- **THEN** el boleto sigue valiendo 70000 en las dos ediciones y Ventas no cambia
+
+#### Scenario: Boleto sin modo de precio con el precio fijo apagado
+- **GIVEN** el precio fijo apagado y un boleto solo ida sin modo de precio de 70000 con menor
+- **WHEN** se edita el boleto y se quita el menor
+- **THEN** el boleto sigue valiendo 70000 y queda registrado como "manual"
 
 #### Scenario: Precio y menor cambiados en la misma edición
 - **GIVEN** el precio fijo prendido y un boleto solo ida "fijo" de 70000 sin menor, con seguro registrado 5000

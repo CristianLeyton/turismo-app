@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Resources\Sales\SalesResource;
 use App\Filament\Resources\Tickets\Pages\EditTicket;
+use App\Filament\Resources\Tickets\Pages\EditTicket\EditTicketForm;
 use App\Models\Location;
 use App\Models\Passenger;
 use App\Models\PaymentMethod;
@@ -187,7 +188,7 @@ class TicketFixedPriceEditTest extends TestCase
         $this->editor($vuelta, $this->priceEditor())
             ->assertFormFieldEnabled('price')
             ->assertSee(self::MANUAL_PRICE_NOTICE)
-            ->assertSee("Se aplica a todo el pasaje: también cambia en el boleto de ida N° {$ida->id}.")
+            ->assertSee("Ida N° {$ida->id}: \$70.000 · Vuelta N° {$vuelta->id}: \$70.000")
             ->set('data.price', '130000')
             ->call('save')
             ->assertHasNoErrors();
@@ -667,6 +668,7 @@ class TicketFixedPriceEditTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertEquals(5000, $ticket->fresh()->price);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $ticket->fresh()->price_mode);
 
         $this->editor($ticket->fresh())
             ->set('data.price', '7000')
@@ -675,6 +677,152 @@ class TicketFixedPriceEditTest extends TestCase
 
         $this->assertEquals(7000, $ticket->fresh()->price);
         $this->assertEquals(7000, $this->sale->fresh()->total_amount);
+    }
+
+    public function test_con_precio_fijo_apagado_agregar_el_menor_deja_el_pasaje_en_manual(): void
+    {
+        $this->configureFixedPrice(false, 70000, 5000);
+        [$ida, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: $this->fixed(5000));
+
+        $this->addChild($this->editor($vuelta))->call('save')->assertHasNoErrors();
+
+        foreach ([$ida->fresh(), $vuelta->fresh()] as $leg) {
+            $this->assertEquals(70000, $leg->price);
+            $this->assertSame(Ticket::PRICE_MODE_MANUAL, $leg->price_mode);
+        }
+        $this->assertTrue((bool) $vuelta->fresh()->travels_with_child);
+    }
+
+    public function test_con_precio_fijo_apagado_quitar_el_menor_de_un_boleto_sin_modo_lo_deja_en_manual(): void
+    {
+        $this->configureFixedPrice(false, 70000, 5000);
+        $ticket = $this->oneWayTicket(70000, withChild: true);
+        $this->assertNull($ticket->price_mode);
+
+        $this->editor($ticket)->set('data.travels_with_child', false)->call('save')->assertHasNoErrors();
+
+        $ticket->refresh();
+        $this->assertEquals(70000, $ticket->price);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $ticket->price_mode);
+    }
+
+    public function test_apagar_y_volver_a_prender_el_precio_fijo_no_ajusta_un_seguro_que_no_se_cobro(): void
+    {
+        $this->configureFixedPrice(false, 70000, 5000);
+        $ticket = $this->oneWayTicket(70000, pricing: $this->fixed(5000));
+
+        $this->addChild($this->editor($ticket))->call('save')->assertHasNoErrors();
+        $this->assertEquals(70000, $ticket->fresh()->price);
+
+        $this->configureFixedPrice(true, 70000, 5000);
+
+        $this->editor($ticket->fresh())->set('data.travels_with_child', false)->call('save')->assertHasNoErrors();
+
+        $ticket->refresh();
+        $this->assertEquals(70000, $ticket->price);
+        $this->assertFalse((bool) $ticket->travels_with_child);
+        $this->assertEquals(70000, $this->sale->fresh()->total_amount);
+    }
+
+    // ====================== Precio del pasaje y reparto ======================
+
+    public function test_en_un_ida_y_vuelta_el_campo_se_llama_precio_del_pasaje(): void
+    {
+        [, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: $this->fixed(800));
+
+        $this->editor($vuelta)->assertSee('Precio del pasaje (ida y vuelta)');
+    }
+
+    public function test_en_un_solo_ida_el_campo_se_llama_precio(): void
+    {
+        $ticket = $this->oneWayTicket(70000, pricing: $this->fixed(800));
+
+        $this->editor($ticket)
+            ->assertSee('Precio')
+            ->assertDontSee('Precio del pasaje (ida y vuelta)');
+    }
+
+    public function test_con_el_otro_tramo_eliminado_el_campo_se_llama_precio_y_no_hay_reparto(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: $this->fixed(800));
+        $ida->delete();
+
+        $component = $this->editor($vuelta->fresh())->assertDontSee('Precio del pasaje (ida y vuelta)');
+
+        $this->assertNull(EditTicketForm::passageSplitText($component->instance(), '70000'));
+    }
+
+    public function test_el_reparto_muestra_un_monto_nuevo_repartido_mientras_se_escribe(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+
+        $this->editor($ida)
+            ->assertFormFieldEnabled('price')
+            ->set('data.price', '130001')
+            ->assertSee("Ida N° {$ida->id}: \$65.001 · Vuelta N° {$vuelta->id}: \$65.000");
+
+        $this->assertEquals(70000, $ida->fresh()->price);
+        $this->assertEquals(70000, $vuelta->fresh()->price);
+    }
+
+    public function test_con_el_campo_bloqueado_el_reparto_muestra_los_precios_actuales(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: $this->fixed(800));
+        $ida->update(['price' => 78000]);
+
+        $component = $this->editor($vuelta->fresh())
+            ->assertFormFieldDisabled('price')
+            ->assertSee("Ida N° {$ida->id}: \$78.000 · Vuelta N° {$vuelta->id}: \$70.000");
+
+        $this->assertSame(
+            "Ida N° {$ida->id}: \$78.000 · Vuelta N° {$vuelta->id}: \$70.000",
+            EditTicketForm::passageSplitText($component->instance(), '1'),
+        );
+    }
+
+    public function test_con_el_mismo_monto_un_pasaje_sin_repartir_se_ve_como_es(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(156000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL], split: false);
+
+        $this->editor($ida)
+            ->assertSee("Ida N° {$ida->id}: \$156.000 · Vuelta N° {$vuelta->id}: \$0");
+    }
+
+    public function test_con_el_campo_vacio_o_invalido_no_hay_reparto(): void
+    {
+        [$ida] = $this->roundTrip(140000, withChild: false, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+
+        $component = $this->editor($ida)->set('data.price', '')->assertDontSee("Ida N° {$ida->id}:");
+
+        foreach ([null, '', 'abc', '-5'] as $value) {
+            $this->assertNull(EditTicketForm::passageSplitText($component->instance(), $value));
+        }
+    }
+
+    public function test_en_un_solo_ida_no_hay_reparto(): void
+    {
+        $ticket = $this->oneWayTicket(70000, pricing: ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+
+        $component = $this->editor($ticket)->assertDontSee("Ida N° {$ticket->id}:");
+
+        $this->assertNull(EditTicketForm::passageSplitText($component->instance(), '65000'));
+    }
+
+    public function test_el_aviso_del_pasaje_queda_solo_en_el_metodo_de_pago(): void
+    {
+        [$ida, $vuelta] = $this->roundTrip(140000, withChild: false, pricing: $this->fixed(800));
+        $notice = "Se aplica a todo el pasaje: también cambia en el boleto de ida N° {$ida->id}.";
+
+        $component = $this->editor($vuelta, $this->priceEditor())
+            ->assertSee(self::MANUAL_PRICE_NOTICE)
+            ->assertSee("Ida N° {$ida->id}: \$70.000 · Vuelta N° {$vuelta->id}: \$70.000");
+
+        $this->assertSame(1, substr_count($component->html(), e($notice)));
+
+        $priceHelp = (string) EditTicketForm::priceHelperText($component->instance(), '140000');
+        $this->assertStringContainsString(self::MANUAL_PRICE_NOTICE, $priceHelp);
+        $this->assertStringNotContainsString('Se aplica', $priceHelp);
+        $this->assertStringContainsString(self::MANUAL_PRICE_NOTICE.'<br>Ida N° '.$ida->id, $priceHelp);
     }
 
     // ====================== Helpers ======================

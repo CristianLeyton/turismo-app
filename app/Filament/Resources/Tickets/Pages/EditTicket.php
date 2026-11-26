@@ -22,6 +22,7 @@ use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\Form;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -58,6 +59,14 @@ class EditTicket extends ResourcePage
 
     /** @var array<string, mixed> */
     public ?array $data = [];
+
+    /**
+     * Pasaje del boleto memorizado durante el pedido. Es protected para que
+     * Livewire no lo persista: se vuelve a consultar en cada pedido.
+     *
+     * @var Collection<int, Ticket>|null
+     */
+    protected ?Collection $passageMemo = null;
 
     public static function canAccess(array $parameters = []): bool
     {
@@ -386,6 +395,22 @@ class EditTicket extends ResourcePage
         return $other !== null && (float) $other->price + $delta >= 0 ? $other : $ticket;
     }
 
+    /**
+     * Boletos vigentes del pasaje del boleto editado, para el formulario.
+     * Con el precio en vivo, cada re-render pide la etiqueta, el reparto y los
+     * avisos: así se consulta una sola vez por pedido.
+     *
+     * @return Collection<int, Ticket>
+     */
+    public function passage(): Collection
+    {
+        $record = $this->getRecord();
+
+        return $this->passageMemo ??= $record instanceof Ticket
+            ? $record->passageTickets()->values()
+            : new Collection;
+    }
+
     /** Precio del pasaje del boleto: la suma de sus boletos vigentes. */
     public static function passagePrice(Ticket $ticket): float
     {
@@ -686,6 +711,14 @@ class EditTicket extends ResourcePage
             ? null
             : $this->fixedPriceAdjustment($ticket, $childFlagNew);
 
+        // Con el precio fijo apagado, cambiar el menor no suma ni resta el
+        // seguro: el precio ya no sigue la grilla y el pasaje pasa a "manual".
+        // Si no, al volver a prender el precio fijo se ajustaría un seguro que
+        // nunca se cobró. Se compara la marca del boleto, como en el ajuste.
+        $childChangedWithoutFixedPrice = ! FixedTicketPrice::isActive()
+            && (bool) $ticket->travels_with_child !== $childFlagNew
+            && $ticket->pricingSource()?->price_mode !== Ticket::PRICE_MODE_MANUAL;
+
         if ($changes === [] && $siblingEconomic === []) {
             Notification::make()
                 ->title('No hay cambios para guardar')
@@ -707,7 +740,7 @@ class EditTicket extends ResourcePage
         ])->filter(fn ($dni) => filled($dni))->values()->all();
 
         try {
-            DB::transaction(function () use ($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $ownEconomic, $siblingEconomic, $economic, $data, $reason, $newDnis, $priceAdjustment) {
+            DB::transaction(function () use ($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $ownEconomic, $siblingEconomic, $economic, $data, $reason, $newDnis, $priceAdjustment, $childChangedWithoutFixedPrice) {
                 if ($newDnis !== [] && $passenger) {
                     $this->assertNewDnisNotOnPassengerTrips($passenger, $newDnis);
                 }
@@ -715,9 +748,10 @@ class EditTicket extends ResourcePage
                 $this->applyChanges($ticket, $passenger, $changes, $passengerChanges, $child, $childFlagNew, $childData, $petFlagNew, $petData, $ownEconomic, $data, $reason);
                 $this->applySiblingChanges($siblingEconomic, $reason);
 
-                // Un precio puesto a mano deja todo el pasaje en "manual": ya no
-                // lo calcula el precio fijo aunque se vuelva a prender.
-                if ($economic['price_changed']) {
+                // Un precio puesto a mano, o el menor cambiado con el precio fijo
+                // apagado, deja todo el pasaje en "manual": ya no lo calcula el
+                // precio fijo aunque se vuelva a prender.
+                if ($economic['price_changed'] || $childChangedWithoutFixedPrice) {
                     Ticket::query()
                         ->whereKey($ticket->passageTickets()->modelKeys())
                         ->update(['price_mode' => Ticket::PRICE_MODE_MANUAL]);

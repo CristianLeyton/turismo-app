@@ -18,6 +18,8 @@ use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\HtmlString;
 use Livewire\Livewire as LivewireComponent;
 
 /**
@@ -198,8 +200,11 @@ class EditTicketForm
                     ->columnSpanFull()
                     ->schema([
                         Grid::make(2)->schema([
+                            // En un ida y vuelta el monto es el del pasaje, no el
+                            // del tramo: el nombre y el reparto lo dejan claro.
                             TicketForm::withoutBrowserAutofill(TextInput::make('price'))
-                                ->label('Precio')
+                                ->label(fn (mixed $livewire): string => self::isRoundTripPassage($livewire) ? 'Precio del pasaje (ida y vuelta)' : 'Precio')
+                                ->live(debounce: 500)
                                 ->prefix('$')
                                 ->numeric()
                                 ->minValue(0)
@@ -209,7 +214,7 @@ class EditTicketForm
                                 ->disabled(fn (mixed $livewire): bool => self::isPriceLockedByFixedPrice($livewire))
                                 ->dehydrated(fn (mixed $livewire): bool => ! self::isPriceLockedByFixedPrice($livewire))
                                 ->hint(fn (mixed $livewire): ?string => self::isPriceLockedByFixedPrice($livewire) ? 'Lo calcula el precio fijo' : null)
-                                ->helperText(fn (mixed $livewire): ?string => self::priceHelperText($livewire))
+                                ->helperText(fn (mixed $livewire, callable $get): ?HtmlString => self::priceHelperText($livewire, $get('price')))
                                 ->validationMessages([
                                     'numeric' => 'El precio debe ser un número.',
                                     'min' => 'El precio no puede ser negativo.',
@@ -284,22 +289,95 @@ class EditTicketForm
     }
 
     /**
-     * Texto bajo el campo "Precio": para quien tiene "Editar precio fijo", que
-     * un precio cambiado deja de seguir la grilla; y en un pasaje con otro
-     * tramo, que el cambio se aplica a los dos boletos.
+     * Texto bajo el campo de precio: para quien tiene "Editar precio fijo",
+     * que un precio cambiado deja de seguir la grilla; y en un ida y vuelta,
+     * cuánto queda en cada boleto. Cada texto va en su propio renglón.
      */
-    private static function priceHelperText(mixed $livewire): ?string
+    public static function priceHelperText(mixed $livewire, mixed $price): ?HtmlString
     {
-        $record = $livewire instanceof EditTicket ? $livewire->getRecord() : self::livewireRecord();
+        $record = self::recordFrom($livewire);
 
         $notices = array_filter([
             $record instanceof Ticket && EditTicket::isFixedPriceUnlockedByPermission($record)
                 ? 'Precio fijo. Si lo cambiás, el pasaje pasa a precio manual.'
                 : null,
-            self::passageNotice($livewire),
+            self::passageSplitText($livewire, $price),
         ]);
 
-        return $notices === [] ? null : implode(' ', $notices);
+        return $notices === []
+            ? null
+            : new HtmlString(implode('<br>', array_map(fn (string $notice): string => e($notice), $notices)));
+    }
+
+    /**
+     * Reparto del precio entre la ida y la vuelta: "Ida N° X: $… · Vuelta N° Y: $…".
+     * Si el campo está bloqueado o tiene el mismo monto que el pasaje, muestra
+     * los precios actuales, porque guardar no reparte nada (un pasaje anterior
+     * sin repartir se ve como es). Un monto nuevo se muestra repartido con la
+     * regla única. Null con un solo boleto, o con el campo vacío o inválido.
+     */
+    public static function passageSplitText(mixed $livewire, mixed $price): ?string
+    {
+        $record = self::recordFrom($livewire);
+        $passage = self::passageFrom($livewire);
+
+        if (! $record instanceof Ticket || $passage->count() !== 2) {
+            return null;
+        }
+
+        $current = $passage->map(fn (Ticket $leg): float => (float) $leg->price)->all();
+
+        if (EditTicket::isPriceLockedByFixedPrice($record)) {
+            $amounts = $current;
+        } elseif (! is_numeric($price) || (float) $price < 0) {
+            return null;
+        } elseif ((int) round((float) $price * 100) === (int) round(array_sum($current) * 100)) {
+            $amounts = $current;
+        } else {
+            $amounts = FixedTicketPrice::split((float) $price, 2);
+        }
+
+        return $passage->values()
+            ->map(fn (Ticket $leg, int $index): string => ($leg->isReturnLeg() ? 'Vuelta' : 'Ida')." N° {$leg->id}: ".TicketForm::money($amounts[$index]))
+            ->implode(' · ');
+    }
+
+    /** ¿El boleto forma un ida y vuelta con otro tramo vigente? */
+    private static function isRoundTripPassage(mixed $livewire): bool
+    {
+        return self::passageFrom($livewire)->count() === 2;
+    }
+
+    /**
+     * Boleto editado: el del componente que Filament inyecta en el closure
+     * (en esta página los closures no reciben `$record`).
+     */
+    private static function recordFrom(mixed $livewire): ?Ticket
+    {
+        $record = $livewire instanceof EditTicket ? $livewire->getRecord() : self::livewireRecord();
+
+        return $record instanceof Ticket ? $record : null;
+    }
+
+    /**
+     * Boletos vigentes del pasaje, memorizados por la página para no
+     * consultarlos en cada closure del formulario.
+     *
+     * @return Collection<int, Ticket>
+     */
+    private static function passageFrom(mixed $livewire): Collection
+    {
+        if ($livewire instanceof EditTicket) {
+            return $livewire->passage();
+        }
+
+        $current = LivewireComponent::current();
+
+        if ($current instanceof EditTicket) {
+            return $current->passage();
+        }
+
+        return new Collection;
     }
 
     /**
@@ -313,13 +391,13 @@ class EditTicketForm
      */
     public static function passageNotice(mixed $livewire = null): ?string
     {
-        $record = $livewire instanceof EditTicket ? $livewire->getRecord() : self::livewireRecord();
+        $record = self::recordFrom($livewire);
 
         if (! $record instanceof Ticket) {
             return null;
         }
 
-        $other = $record->passageTickets()->first(fn (Ticket $ticket): bool => ! $ticket->is($record));
+        $other = self::passageFrom($livewire)->first(fn (Ticket $ticket): bool => ! $ticket->is($record));
 
         if (! $other instanceof Ticket) {
             return null;

@@ -2756,7 +2756,7 @@ class TicketForm
     }
 
     /** Monto sin decimales si es entero ("$78.000") y con centavos si no ("$7.500,50"). */
-    private static function money(float $amount): string
+    public static function money(float $amount): string
     {
         $decimals = fmod($amount, 1.0) === 0.0 ? 0 : 2;
 

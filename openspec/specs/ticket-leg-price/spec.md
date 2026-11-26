@@ -140,6 +140,11 @@ Si al editar se guarda un precio del pasaje distinto del que tenía, los boletos
 - **WHEN** se edita y se carga 140000 como precio del pasaje
 - **THEN** los dos boletos quedan como "manual" con 70000 cada uno
 
+#### Scenario: Precio cambiado con el permiso "Editar precio fijo"
+- **GIVEN** el precio fijo prendido y un pasaje solo ida "fijo" de 70000 con seguro registrado 5000
+- **WHEN** un usuario con "Editar precio fijo" carga 65000 como precio y guarda
+- **THEN** el boleto queda como "manual" con 65000 y conserva el seguro registrado 5000
+
 #### Scenario: Se vuelve a prender el precio fijo
 - **GIVEN** ese pasaje, ya "manual"
 - **WHEN** se prende el precio fijo y se edita uno de sus boletos

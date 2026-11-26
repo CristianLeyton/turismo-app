@@ -274,15 +274,20 @@ class EditTicket extends ResourcePage
             }
         }
 
-        // Precio fijo: el seguro del menor ajusta el precio de este boleto.
-        $adjustment = $this->fixedPriceAdjustment($ticket, (bool) ($data['travels_with_child'] ?? false));
+        $economic = $this->passageEconomicChanges($ticket, $data);
+
+        // Precio fijo: el seguro del menor ajusta el precio de este boleto,
+        // salvo que el precio se cambie a mano en esta edición (gana el cargado).
+        $adjustment = $economic['price_changed']
+            ? null
+            : $this->fixedPriceAdjustment($ticket, (bool) ($data['travels_with_child'] ?? false));
         if (is_array($adjustment)) {
             $suffix = $adjustment['ticket']->is($ticket) ? '' : ' del boleto '.self::legName($adjustment['ticket']).' N° '.$adjustment['ticket']->id;
             $details[] = "Precio{$suffix}: $".number_format($adjustment['old'], 0, ',', '.').' → $'.number_format($adjustment['new'], 0, ',', '.');
         }
 
         // Precio y método de pago del pasaje: una línea por boleto que cambia.
-        foreach ($this->passageEconomicChanges($ticket, $data)['tickets'] as $change) {
+        foreach ($economic['tickets'] as $change) {
             $suffix = $change['ticket']->is($ticket) ? '' : ' del boleto '.self::legName($change['ticket']).' N° '.$change['ticket']->id;
 
             if (isset($change['price'])) {
@@ -453,12 +458,29 @@ class EditTicket extends ResourcePage
 
     /**
      * ¿El precio fijo impide cambiar a mano el precio de este boleto? Sí,
-     * salvo que el pasaje se haya vendido a mano: ese precio lo puso una
-     * persona y lo sigue manejando una persona.
+     * salvo que el pasaje se haya vendido a mano (ese precio lo puso una
+     * persona y lo sigue manejando una persona) o que quien edita tenga
+     * `tickets.edit_fixed_price`. El formulario, el resumen y el guardado
+     * consultan este mismo método, así que el servidor también descarta el
+     * precio que mande quien no tiene el permiso.
      */
     public static function isPriceLockedByFixedPrice(Ticket $ticket): bool
     {
-        return FixedTicketPrice::isActive() && ! $ticket->isPricedManually();
+        return FixedTicketPrice::isActive()
+            && ! $ticket->isPricedManually()
+            && ! Auth::user()?->can('tickets.edit_fixed_price');
+    }
+
+    /**
+     * ¿El precio de este boleto está destrabado solo por el permiso
+     * `tickets.edit_fixed_price`? Es el caso en que el campo avisa que, si se
+     * cambia, el pasaje pasa a precio manual.
+     */
+    public static function isFixedPriceUnlockedByPermission(Ticket $ticket): bool
+    {
+        return FixedTicketPrice::isActive()
+            && ! $ticket->isPricedManually()
+            && (bool) Auth::user()?->can('tickets.edit_fixed_price');
     }
 
     /**
@@ -658,7 +680,11 @@ class EditTicket extends ResourcePage
             $changes[] = ['observation', $observationOld, $observationNew];
         }
 
-        $priceAdjustment = $this->fixedPriceAdjustment($ticket, $childFlagNew);
+        // Con el precio cambiado a mano no se suma ni se resta el seguro: el
+        // pasaje pasa a "manual" y el monto cargado es el que vale.
+        $priceAdjustment = $economic['price_changed']
+            ? null
+            : $this->fixedPriceAdjustment($ticket, $childFlagNew);
 
         if ($changes === [] && $siblingEconomic === []) {
             Notification::make()

@@ -209,7 +209,7 @@ class EditTicketForm
                                 ->disabled(fn (mixed $livewire): bool => self::isPriceLockedByFixedPrice($livewire))
                                 ->dehydrated(fn (mixed $livewire): bool => ! self::isPriceLockedByFixedPrice($livewire))
                                 ->hint(fn (mixed $livewire): ?string => self::isPriceLockedByFixedPrice($livewire) ? 'Lo calcula el precio fijo' : null)
-                                ->helperText(fn (mixed $livewire): ?string => self::passageNotice($livewire))
+                                ->helperText(fn (mixed $livewire): ?string => self::priceHelperText($livewire))
                                 ->validationMessages([
                                     'numeric' => 'El precio debe ser un número.',
                                     'min' => 'El precio no puede ser negativo.',
@@ -281,6 +281,25 @@ class EditTicketForm
         return $record instanceof Ticket
             ? EditTicket::isPriceLockedByFixedPrice($record)
             : FixedTicketPrice::isActive();
+    }
+
+    /**
+     * Texto bajo el campo "Precio": para quien tiene "Editar precio fijo", que
+     * un precio cambiado deja de seguir la grilla; y en un pasaje con otro
+     * tramo, que el cambio se aplica a los dos boletos.
+     */
+    private static function priceHelperText(mixed $livewire): ?string
+    {
+        $record = $livewire instanceof EditTicket ? $livewire->getRecord() : self::livewireRecord();
+
+        $notices = array_filter([
+            $record instanceof Ticket && EditTicket::isFixedPriceUnlockedByPermission($record)
+                ? 'Precio fijo. Si lo cambiás, el boleto pasa a precio manual.'
+                : null,
+            self::passageNotice($livewire),
+        ]);
+
+        return $notices === [] ? null : implode(' ', $notices);
     }
 
     /**

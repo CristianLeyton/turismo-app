@@ -7,7 +7,7 @@ Define cómo se calcula el precio de los boletos a partir de los parámetros de 
 ## Requirements
 
 ### Requirement: Precio fijo apagado por parámetro
-Con el parámetro "Precio fijo activo" apagado, que es el valor sin configurar, la venta y la edición de boletos SHALL funcionar como hasta ahora, con el precio cargado a mano por pasajero. Con el parámetro prendido, nadie MUST poder cargar ni cambiar a mano el precio de un boleto, cualquiera sea su permiso, salvo al editar un boleto registrado como "manual".
+Con el parámetro "Precio fijo activo" apagado, que es el valor sin configurar, la venta y la edición de boletos SHALL funcionar como hasta ahora, con el precio cargado a mano por pasajero. Con el parámetro prendido, nadie MUST poder cargar ni cambiar a mano el precio de un boleto, cualquiera sea su permiso, salvo al editar un boleto registrado como "manual" o al editarlo con el permiso "Editar precio fijo".
 
 #### Scenario: Parámetro apagado
 - **GIVEN** el precio fijo apagado
@@ -145,16 +145,16 @@ Cambiar los montos del precio fijo, o prenderlo o apagarlo, MUST NOT cambiar el 
 - **THEN** el boleto sigue valiendo 5000
 
 ### Requirement: Precio no editable al editar un boleto
-Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. La excepción son los boletos registrados como "manual": en ellos el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado.
+Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. Hay dos excepciones, en las que el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado: los boletos registrados como "manual", y cualquier boleto editado por un usuario con el permiso "Editar precio fijo". Para ese usuario, en un boleto que no es "manual", el campo MUST mostrar el aviso "Precio fijo. Si lo cambiás, el boleto pasa a precio manual."
 
 #### Scenario: Campo bloqueado
 - **GIVEN** el precio fijo prendido
-- **WHEN** un usuario con permiso de edición abre la edición de un boleto registrado como "fijo" o sin modo de precio
+- **WHEN** un usuario con permiso de edición y sin "Editar precio fijo" abre la edición de un boleto registrado como "fijo" o sin modo de precio
 - **THEN** ve el precio, pero no lo puede cambiar
 
 #### Scenario: Pedido manipulado
 - **GIVEN** el precio fijo prendido y un boleto registrado como "fijo" de 5000
-- **WHEN** se guarda la edición del boleto enviando 1 como precio
+- **WHEN** un usuario sin "Editar precio fijo" guarda la edición del boleto enviando 1 como precio
 - **THEN** el boleto sigue valiendo 5000
 
 #### Scenario: Boleto vendido a mano
@@ -162,8 +162,29 @@ Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Pr
 - **WHEN** un usuario con permiso de edición cambia el precio a 5000 y guarda
 - **THEN** el boleto pasa a valer 5000 y el cambio queda en el "Historial de ediciones"
 
+#### Scenario: Con el permiso "Editar precio fijo"
+- **GIVEN** el precio fijo prendido y un boleto solo ida registrado como "fijo" de 70000
+- **WHEN** un usuario con permiso de edición y con "Editar precio fijo" abre la edición, cambia el precio a 65000 con el motivo "Descuento acordado" y guarda
+- **THEN** el campo "Precio" se puede editar y muestra el aviso "Precio fijo. Si lo cambiás, el boleto pasa a precio manual."
+- **AND** el boleto pasa a valer 65000 y el "Historial de ediciones" registra "Precio" de 70000 a 65000 con el motivo "Descuento acordado"
+
+#### Scenario: Boleto sin modo de precio con el permiso
+- **GIVEN** el precio fijo prendido y un boleto solo ida sin modo de precio de 70000
+- **WHEN** un usuario con "Editar precio fijo" cambia el precio a 75000 y guarda
+- **THEN** el boleto pasa a valer 75000
+
+#### Scenario: Desde la vuelta con el permiso
+- **GIVEN** el precio fijo prendido y un pasaje "fijo" con la ida y la vuelta a 70000
+- **WHEN** un usuario con "Editar precio fijo" edita la vuelta y carga 130000 como precio del pasaje
+- **THEN** la ida y la vuelta pasan a valer 65000 y quedan registradas como "manual"
+
+#### Scenario: Ventas toma el precio editado
+- **GIVEN** un boleto "fijo" de 70000 vendido el 10/11/2026 por Juan
+- **WHEN** el 26/11/2026 un usuario con "Editar precio fijo" cambia el precio a 65000
+- **THEN** las ventas de Juan del 10/11/2026 bajan 5000 y el 26/11/2026 no suma nada
+
 ### Requirement: Ajuste del seguro al editar el menor
-Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un seguro a ese mismo boleto, y quitarlo MUST restárselo. El otro tramo del pasaje MUST NOT cambiar. Si el boleto está registrado como "fijo", el monto MUST ser el seguro registrado en él. Si está registrado como "manual", el precio MUST NOT cambiar solo. Si no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Si el seguro es 0, el precio no cambia.
+Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un seguro a ese mismo boleto, y quitarlo MUST restárselo. El otro tramo del pasaje MUST NOT cambiar. Si el boleto está registrado como "fijo", el monto MUST ser el seguro registrado en él. Si está registrado como "manual", el precio MUST NOT cambiar solo. Si no tiene modo de precio, el monto MUST ser el del período vigente en la fecha de la venta del boleto, y no el vigente el día de la edición; si la venta es anterior al primer período, se usa el período más antiguo. Si el seguro es 0, el precio no cambia. Si en la misma edición se cambia a mano el precio del pasaje, el precio guardado MUST ser el cargado a mano, sin sumar ni restar el seguro.
 
 #### Scenario: Agregar el menor en la ida
 - **GIVEN** un boleto solo ida "fijo" de 5000 sin menor, con seguro registrado 800
@@ -229,6 +250,11 @@ Con el precio fijo prendido, agregar el menor en un boleto SHALL sumarle un segu
 - **GIVEN** el precio fijo apagado
 - **WHEN** se edita un boleto de cualquier modo y se agrega el menor
 - **THEN** el precio no cambia solo y se puede editar a mano, como hasta ahora
+
+#### Scenario: Precio y menor cambiados en la misma edición
+- **GIVEN** el precio fijo prendido y un boleto solo ida "fijo" de 70000 sin menor, con seguro registrado 5000
+- **WHEN** un usuario con "Editar precio fijo" agrega el menor, carga 72000 como precio y guarda
+- **THEN** el boleto pasa a valer 72000, el "Historial de ediciones" registra un solo cambio de "Precio" de 70000 a 72000 y el resumen de confirmación muestra "Precio: $70.000 → $72.000" una sola vez
 
 ### Requirement: Ajuste del seguro en el historial
 El ajuste del seguro SHALL quedar en el "Historial de ediciones" del boleto editado como cambio de "Precio", con el valor anterior, el nuevo y el motivo de la edición. El resumen de confirmación de la edición MUST mostrar el cambio de precio antes de guardar.

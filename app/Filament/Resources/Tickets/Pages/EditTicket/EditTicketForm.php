@@ -294,7 +294,7 @@ class EditTicketForm
 
         $notices = array_filter([
             $record instanceof Ticket && EditTicket::isFixedPriceUnlockedByPermission($record)
-                ? 'Precio fijo. Si lo cambiás, el boleto pasa a precio manual.'
+                ? 'Precio fijo. Si lo cambiás, el pasaje pasa a precio manual.'
                 : null,
             self::passageNotice($livewire),
         ]);

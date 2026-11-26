@@ -28,7 +28,7 @@ class TicketFixedPriceEditTest extends TestCase
     use ConfiguresFixedPrice;
     use RefreshDatabase;
 
-    private const MANUAL_PRICE_NOTICE = 'Precio fijo. Si lo cambiás, el boleto pasa a precio manual.';
+    private const MANUAL_PRICE_NOTICE = 'Precio fijo. Si lo cambiás, el pasaje pasa a precio manual.';
 
     private User $seller;
 

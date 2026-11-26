@@ -145,7 +145,7 @@ Cambiar los montos del precio fijo, o prenderlo o apagarlo, MUST NOT cambiar el 
 - **THEN** el boleto sigue valiendo 5000
 
 ### Requirement: Precio no editable al editar un boleto
-Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. Hay dos excepciones, en las que el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado: los boletos registrados como "manual", y cualquier boleto editado por un usuario con el permiso "Editar precio fijo". Para ese usuario, en un boleto que no es "manual", el campo MUST mostrar el aviso "Precio fijo. Si lo cambiás, el boleto pasa a precio manual."
+Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Precio" sin poder editarlo, y MUST ignorar un precio enviado en el pedido. Hay dos excepciones, en las que el campo "Precio" MUST poder editarse a mano, como con el precio fijo apagado: los boletos registrados como "manual", y cualquier boleto editado por un usuario con el permiso "Editar precio fijo". Para ese usuario, en un boleto que no es "manual", el campo MUST mostrar el aviso "Precio fijo. Si lo cambiás, el pasaje pasa a precio manual."
 
 #### Scenario: Campo bloqueado
 - **GIVEN** el precio fijo prendido
@@ -165,7 +165,7 @@ Con el precio fijo prendido, la edición de un boleto SHALL mostrar el campo "Pr
 #### Scenario: Con el permiso "Editar precio fijo"
 - **GIVEN** el precio fijo prendido y un boleto solo ida registrado como "fijo" de 70000
 - **WHEN** un usuario con permiso de edición y con "Editar precio fijo" abre la edición, cambia el precio a 65000 con el motivo "Descuento acordado" y guarda
-- **THEN** el campo "Precio" se puede editar y muestra el aviso "Precio fijo. Si lo cambiás, el boleto pasa a precio manual."
+- **THEN** el campo "Precio" se puede editar y muestra el aviso "Precio fijo. Si lo cambiás, el pasaje pasa a precio manual."
 - **AND** el boleto pasa a valer 65000 y el "Historial de ediciones" registra "Precio" de 70000 a 65000 con el motivo "Descuento acordado"
 
 #### Scenario: Boleto sin modo de precio con el permiso

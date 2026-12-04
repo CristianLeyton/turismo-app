@@ -104,7 +104,7 @@ Al reprogramar, asignar la fecha de un boleto pendiente o cambiar de asiento, pa
 - **THEN** ve el aviso "No quedan asientos de Planta alta en este viaje." y la opción de cambiar de clase
 
 ### Requirement: Cambio de clase por el personal
-El personal que puede reprogramar SHALL poder elegir un asiento de otra clase con la opción "Cambiar de clase". Antes de confirmar MUST ver la diferencia, por ejemplo "Planta alta $14.000 → Planta baja $18.000 (+$4.000)", y el método de pago del boleto, que puede cambiar para todo el boleto. Al confirmar, el boleto pasa a la clase y al precio nuevos.
+El personal que puede reprogramar SHALL poder elegir un asiento de otra clase con la opción "Cambiar de clase". Antes de confirmar MUST ver la diferencia, por ejemplo "Planta alta $14.000 → Planta baja $18.000 (+$4.000)", y el método de pago del boleto. Si lo cambia, el método nuevo MUST aplicarse a todo el pasaje: a la ida y a la vuelta vigentes del pasajero en la venta, aunque uno de los dos tramos no cambie de clase. Al confirmar, el boleto pasa a la clase y al precio nuevos.
 
 #### Scenario: Pasar a una clase más cara
 - **GIVEN** un boleto "fijo" en "Planta alta" de 14000, sin menor, vendido cuando "Planta baja" valía 18000
@@ -125,6 +125,26 @@ El personal que puede reprogramar SHALL poder elegir un asiento de otra clase co
 - **GIVEN** una ida y vuelta "fijo" con la ida y la vuelta en "Planta alta" a 14000
 - **WHEN** el personal pasa solo la vuelta a "Planta baja" (18000)
 - **THEN** la vuelta pasa a valer 18000 y la ida sigue en 14000
+
+#### Scenario: Método nuevo en un ida y vuelta
+- **GIVEN** una ida y vuelta "fijo" con la ida y la vuelta en "Planta alta" a 14000, las dos en Efectivo
+- **WHEN** el personal pasa solo la vuelta a "Planta baja" (18000) con "Cambiar de clase", elige Transferencia y confirma
+- **THEN** la vuelta vale 18000 en Transferencia, la ida sigue en 14000 y pasa a Transferencia, y el historial de la ida registra "Método de pago" de Efectivo a Transferencia con el motivo del cambio de clase
+
+#### Scenario: Aviso del método en un ida y vuelta
+- **GIVEN** la vuelta N° 502 de un ida y vuelta cuya ida es el boleto N° 501
+- **WHEN** el personal la reprograma y activa "Cambiar de clase"
+- **THEN** debajo de "Método de pago" aparece "Se aplica a todo el pasaje: también cambia en el boleto de ida N° 501."
+
+#### Scenario: Otro tramo eliminado
+- **GIVEN** una vuelta "fijo" en "Planta alta" en Efectivo cuya ida está eliminada
+- **WHEN** el personal la pasa a "Planta baja" con "Cambiar de clase", elige Transferencia y confirma
+- **THEN** solo la vuelta pasa a Transferencia y la ida eliminada no cambia
+
+#### Scenario: Método sin cambiar en un pasaje anterior con métodos distintos
+- **GIVEN** un pasaje anterior con la ida en Transferencia y la vuelta en Efectivo, los dos "fijo" en "Planta alta"
+- **WHEN** el personal pasa la vuelta a "Planta baja" con "Cambiar de clase" sin tocar el método de pago y confirma
+- **THEN** la ida sigue en Transferencia y la vuelta en Efectivo
 
 ### Requirement: Precio de la clase nueva
 El precio de la clase nueva SHALL salir del período vigente el día de la venta del boleto. Si ese período ya no existe o no tiene precio para esa clase, MUST usarse el período vigente hoy. Si tampoco lo tiene, el cambio de clase MUST rechazarse con "Falta el precio de {clase}. Pedile a un administrador que lo cargue."

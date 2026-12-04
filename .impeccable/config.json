@@ -1,0 +1,23 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-11-26T18:29:23.841Z",
+        "reason": "Claude: public/fonts/filament/filament/inter/index.css es el asset de fuente que publica Filament (vendor), no código de diseño del proyecto; no se tocó en esta sesión"
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "public/js/filament/forms/components/color-picker.js"
+        ],
+        "createdAt": "2026-11-26T18:37:02.714Z",
+        "reason": "Claude: public/js/filament/... es un asset compilado que publica Filament (vendor), no diseño del proyecto; no se tocó en esta sesión"
+      }
+    ]
+  }
+}

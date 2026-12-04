@@ -100,7 +100,24 @@ cada empresa:
 # 1. Backup (paso 3.1) y migración (paso 3.3): solo agrega la columna
 #    tickets.price_before_split, no toca ningún boleto.
 php artisan migrate --force
+```
 
+Los pasos 2 y 3 cambian según la empresa:
+
+**Sofía Turismo** (carga los precios a mano y nunca prendió el precio fijo):
+
+```bash
+# 2. Simulación: además del reparto, informa cuántos boletos "sin modo" se
+#    marcarían como manuales. No modifica nada.
+php artisan tickets:repartir-precios --simular --marcar-manuales
+
+# 3. Si el informe dice "Totales ... idénticos", aplicar.
+php artisan tickets:repartir-precios --marcar-manuales
+```
+
+**Don Esteban** (usa el precio fijo; alternó entre manual y fijo):
+
+```bash
 # 2. Simulación: informa cuántos pasajes se reparten, cuántos se excluyen y por
 #    qué, y si los totales de ventas quedan idénticos. No modifica nada.
 php artisan tickets:repartir-precios --simular
@@ -109,6 +126,17 @@ php artisan tickets:repartir-precios --simular
 php artisan tickets:repartir-precios
 ```
 
+- `--marcar-manuales` pasa a "manual" todos los boletos sin modo de precio
+  (los vendidos antes de este cambio), también los eliminados. No cambia
+  ningún precio ni deja historial. Así, si Sofía algún día prende el precio
+  fijo, esos boletos siguen editables y el menor no ajusta un seguro que no
+  se cobró.
+- **No correr `--marcar-manuales` en Don Esteban.** Desbloquearía el precio de
+  todos sus boletos viejos, y después no hay forma de saber cuáles no tenían
+  modo: solo se deshace restaurando el backup del paso 3.1. Sin la opción, sus
+  boletos sin modo se siguen tratando como vendidos con precio fijo.
+- Las marcas van en la misma transacción que el reparto: si algún total
+  cambia, no queda nada repartido ni marcado.
 - El comando no cambia ningún total: lo verifica por venta y por vendedor, día
   y método de pago, y si algo difiere en un centavo deshace todo.
 - No toca los pasajes con un tramo eliminado, con métodos de pago distintos en

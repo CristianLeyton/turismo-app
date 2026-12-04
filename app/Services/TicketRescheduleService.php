@@ -775,7 +775,8 @@ class TicketRescheduleService
      *   clase del asiento nuevo, sin cambiar de precio;
      * - "fijo" con clase registrada: solo a un asiento de su clase, salvo que
      *   el personal pida "Cambiar de clase" (nunca el cliente). Ahí toma el
-     *   precio de la clase nueva y, si se eligió, otro método de pago.
+     *   precio de la clase nueva y, si se eligió otro método de pago, el
+     *   pasaje entero pasa a ese método (ver `withPassagePaymentMethod`).
      *
      * @param  array<string, mixed>  $data
      * @param  list<array{0: ?Ticket, 1: ?Seat, 2: string}>  $outboundLegs  Boleto del tramo, asiento nuevo y campo del error.
@@ -841,18 +842,63 @@ class TicketRescheduleService
                 [TicketEdit::FIELD_SEAT_CLASS, $legTicket->seat_class_name, $newClassName],
             ];
 
-            $paymentMethod = filled($data['payment_method'] ?? null) ? (string) $data['payment_method'] : null;
+            $classChanges[] = ['ticket' => $legTicket, 'attributes' => $attributes, 'edits' => $edits, 'user_id' => $actorId];
+        }
 
-            if ($paymentMethod !== null && $paymentMethod !== (string) $legTicket->payment_method) {
-                if (! PaymentMethod::query()->where('code', $paymentMethod)->exists()) {
-                    throw ValidationException::withMessages(['payment_method' => 'Elegí un método de pago válido.']);
-                }
+        return $this->withPassagePaymentMethod($ticket, $data, $classChanges, $actorId);
+    }
 
-                $attributes['payment_method'] = $paymentMethod;
-                $edits[] = [TicketEdit::FIELD_PAYMENT_METHOD, $legTicket->payment_method, $paymentMethod];
+    /**
+     * Método de pago elegido en "Cambiar de clase": se aplica a todo el
+     * pasaje (la ida y la vuelta vigentes), como en la edición del boleto,
+     * aunque un tramo no cambie de clase. Solo si algún tramo pasa a otra
+     * clase con precio nuevo y el método difiere del boleto que se reprograma
+     * (el valor por defecto del campo): sin tocarlo, un pasaje con métodos
+     * distintos los conserva.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<array{ticket: Ticket, attributes: array<string, mixed>, edits: list<array{0: string, 1: ?string, 2: ?string}>, user_id: ?int}>  $classChanges
+     * @return list<array{ticket: Ticket, attributes: array<string, mixed>, edits: list<array{0: string, 1: ?string, 2: ?string}>, user_id: ?int}>
+     */
+    private function withPassagePaymentMethod(Ticket $ticket, array $data, array $classChanges, ?int $actorId): array
+    {
+        $paymentMethod = filled($data['payment_method'] ?? null) ? (string) $data['payment_method'] : null;
+        $quotedLegIds = collect($classChanges)
+            ->filter(fn (array $change): bool => array_key_exists('price', $change['attributes']))
+            ->map(fn (array $change): int => $change['ticket']->id);
+
+        if ($paymentMethod === null || $quotedLegIds->isEmpty() || $paymentMethod === (string) $ticket->payment_method) {
+            return $classChanges;
+        }
+
+        if (! PaymentMethod::query()->where('code', $paymentMethod)->exists()) {
+            throw ValidationException::withMessages(['payment_method' => 'Elegí un método de pago válido.']);
+        }
+
+        $legs = $ticket->passageTickets()->keyBy('id');
+
+        foreach ($classChanges as $change) {
+            if ($quotedLegIds->contains($change['ticket']->id)) {
+                $legs->put($change['ticket']->id, $change['ticket']);
+            }
+        }
+
+        foreach ($legs as $leg) {
+            if ((string) $leg->payment_method === $paymentMethod) {
+                continue;
             }
 
-            $classChanges[] = ['ticket' => $legTicket, 'attributes' => $attributes, 'edits' => $edits, 'user_id' => $actorId];
+            $edit = [TicketEdit::FIELD_PAYMENT_METHOD, $leg->payment_method, $paymentMethod];
+            $index = collect($classChanges)->search(fn (array $change): bool => $change['ticket']->id === $leg->id);
+
+            if ($index === false) {
+                $classChanges[] = ['ticket' => $leg, 'attributes' => ['payment_method' => $paymentMethod], 'edits' => [$edit], 'user_id' => $actorId];
+
+                continue;
+            }
+
+            $classChanges[$index]['attributes']['payment_method'] = $paymentMethod;
+            $classChanges[$index]['edits'][] = $edit;
         }
 
         return $classChanges;

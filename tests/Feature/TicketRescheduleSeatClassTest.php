@@ -259,6 +259,69 @@ class TicketRescheduleSeatClassTest extends TestCase
         $this->assertTrue(TicketEdit::query()->where('field', TicketEdit::FIELD_PAYMENT_METHOD)->where('new_value', 'transfer')->exists());
     }
 
+    public function test_el_metodo_nuevo_se_aplica_a_todo_el_pasaje(): void
+    {
+        [$ida, $vuelta] = $this->sellRoundTrip('3', '4', $this->alta, 14000);
+
+        $this->rescheduleReturnToBaja($vuelta, ['payment_method' => 'transfer']);
+
+        $this->assertEquals(18000, $vuelta->fresh()->price);
+        $this->assertSame('transfer', $vuelta->fresh()->payment_method);
+        $this->assertEquals(14000, $ida->fresh()->price);
+        $this->assertSame('transfer', $ida->fresh()->payment_method);
+        $this->assertEquals(32000, $ida->sale->fresh()->total_amount);
+
+        $idaEdits = TicketEdit::query()->where('ticket_id', $ida->id)->get();
+        $this->assertSame(
+            [[TicketEdit::FIELD_PAYMENT_METHOD, 'efectivo', 'transfer', TicketRescheduleService::CLASS_CHANGE_REASON]],
+            $idaEdits->map(fn (TicketEdit $edit): array => [$edit->field, $edit->old_value, $edit->new_value, $edit->reason])->all(),
+        );
+    }
+
+    public function test_el_aviso_del_metodo_nombra_el_otro_boleto_del_pasaje(): void
+    {
+        [$ida, $vuelta] = $this->sellRoundTrip('3', '4', $this->alta, 14000);
+
+        $this->page($ida)
+            ->set('data.change_class', true)
+            ->assertSee("Se aplica a todo el pasaje: también cambia en el boleto de vuelta N° {$vuelta->id}.");
+    }
+
+    public function test_solo_ida_no_muestra_aviso_de_pasaje(): void
+    {
+        $ticket = $this->sellOneWay('3', price: 14000, class: $this->alta);
+
+        $this->page($ticket)
+            ->set('data.change_class', true)
+            ->assertDontSee('Se aplica a todo el pasaje')
+            ->assertDontSee('Si lo cambiás, cambia para todo el boleto.');
+    }
+
+    public function test_con_el_otro_tramo_eliminado_el_metodo_cambia_solo_en_este_boleto(): void
+    {
+        [$ida, $vuelta] = $this->sellRoundTrip('3', '4', $this->alta, 14000);
+        $ida->delete();
+
+        $this->rescheduleReturnToBaja($vuelta, ['payment_method' => 'transfer']);
+
+        $this->assertSame('transfer', $vuelta->fresh()->payment_method);
+        $this->assertSame('efectivo', Ticket::withTrashed()->findOrFail($ida->id)->payment_method);
+    }
+
+    public function test_sin_tocar_el_metodo_un_pasaje_con_metodos_distintos_los_conserva(): void
+    {
+        [$ida, $vuelta] = $this->sellRoundTrip('3', '4', $this->alta, 14000);
+        $ida->forceFill(['payment_method' => 'transfer'])->save();
+
+        // El campo arranca con el método del boleto que se reprograma (la vuelta).
+        $this->rescheduleReturnToBaja($vuelta, ['payment_method' => 'efectivo']);
+
+        $this->assertEquals(18000, $vuelta->fresh()->price);
+        $this->assertSame('efectivo', $vuelta->fresh()->payment_method);
+        $this->assertSame('transfer', $ida->fresh()->payment_method);
+        $this->assertFalse(TicketEdit::query()->where('field', TicketEdit::FIELD_PAYMENT_METHOD)->exists());
+    }
+
     public function test_una_clase_sin_precio_rechaza_el_cambio(): void
     {
         $cama = SeatClass::factory()->create(['name' => 'Cama']);
@@ -424,6 +487,22 @@ class TicketRescheduleSeatClassTest extends TestCase
             'schedule_id' => $this->scheduleIda->id,
             'seat_id' => $this->seat($seat)->id,
         ];
+    }
+
+    /**
+     * Reprograma la vuelta a un asiento "Planta baja" con "Cambiar de clase".
+     *
+     * @param  array<string, mixed>  $extra
+     */
+    private function rescheduleReturnToBaja(Ticket $vuelta, array $extra = []): void
+    {
+        $this->service->reschedule($vuelta, [
+            'scope' => 'outbound',
+            'date' => '2026-12-12',
+            'schedule_id' => $this->scheduleVuelta->id,
+            'seat_id' => $this->seat('1')->id,
+            'change_class' => true,
+        ] + $extra);
     }
 
     private function assertRejected(callable $action, string $message): void

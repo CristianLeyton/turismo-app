@@ -393,11 +393,20 @@ class EditTicketForm
     {
         $record = self::recordFrom($livewire);
 
-        if (! $record instanceof Ticket) {
-            return null;
-        }
+        return $record instanceof Ticket
+            ? self::passageNoticeFor($record, self::passageFrom($livewire))
+            : null;
+    }
 
-        $other = self::passageFrom($livewire)->first(fn (Ticket $ticket): bool => ! $ticket->is($record));
+    /**
+     * Texto del aviso de pasaje para un boleto y los boletos vigentes de su
+     * pasaje. Lo usan la edición y "Cambiar de clase" en la reprogramación.
+     *
+     * @param  Collection<int, Ticket>  $passage
+     */
+    public static function passageNoticeFor(Ticket $ticket, Collection $passage): ?string
+    {
+        $other = $passage->first(fn (Ticket $leg): bool => ! $leg->is($ticket));
 
         if (! $other instanceof Ticket) {
             return null;

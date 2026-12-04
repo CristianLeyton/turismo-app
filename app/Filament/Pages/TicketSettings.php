@@ -572,7 +572,7 @@ class TicketSettings extends Page
                 ->schema([
                     Toggle::make('precio_fijo_activo')
                         ->label('Precio fijo activo')
-                        ->helperText('Prendido, el precio se calcula solo y nadie lo puede cambiar al vender ni al editar un boleto.')
+                        ->helperText('Prendido, el precio se calcula solo.')
                         ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Cada boleto (ida o vuelta) vale el precio de la clase de su asiento más el seguro si viaja con un menor. Los asientos sin clase son "Normal" y valen el precio del boleto. Los boletos ya vendidos no cambian. Apagado, el precio se carga a mano como siempre.')
                         ->live()
                         ->default(false),

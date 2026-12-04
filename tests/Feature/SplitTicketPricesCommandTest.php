@@ -313,4 +313,165 @@ class SplitTicketPricesCommandTest extends TestCase
 
         $this->assertEquals($before, $totals());
     }
+
+    /**
+     * Boleto solo ida vendido antes del cambio.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    private function oldOneWay(float $price = 50000, array $attributes = []): Ticket
+    {
+        $sale = Sale::create(['user_id' => $this->seller->id, 'sale_date' => '2026-10-10 09:00:00', 'total_amount' => $price]);
+        $passenger = Passenger::create([
+            'first_name' => 'Pasajero',
+            'last_name' => (string) fake()->unique()->numberBetween(1, 999999),
+            'dni' => (string) fake()->unique()->numberBetween(10000000, 99999999),
+            'passenger_type' => 'adult',
+        ]);
+
+        return Ticket::create(array_merge([
+            'sale_id' => $sale->id,
+            'passenger_id' => $passenger->id,
+            'bus_id' => $this->bus->id,
+            'is_round_trip' => false,
+            'is_return_leg' => false,
+            'payment_method' => 'cash',
+            'price' => $price,
+            'origin_location_id' => $this->oran->id,
+            'destination_location_id' => $this->salta->id,
+        ], $attributes));
+    }
+
+    public function test_marcar_manuales_marca_los_boletos_sin_modo_sin_tocar_precios(): void
+    {
+        $soloIda = $this->oldOneWay(50000);
+        [$ida, $vuelta] = $this->oldRoundTrip(100000);
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])
+            ->expectsOutput('Se marcaron 3 boletos sin modo como manuales.')
+            ->assertSuccessful();
+
+        $this->assertEquals(50000, $soloIda->fresh()->price);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $soloIda->fresh()->price_mode);
+        $this->assertEquals(50000, $ida->fresh()->price);
+        $this->assertEquals(50000, $vuelta->fresh()->price);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $ida->fresh()->price_mode);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $vuelta->fresh()->price_mode);
+    }
+
+    public function test_marcar_manuales_respeta_los_boletos_con_modo(): void
+    {
+        $fijo = $this->oldOneWay(50000, ['price_mode' => Ticket::PRICE_MODE_FIXED, 'child_insurance' => 0]);
+        $manual = $this->oldOneWay(40000, ['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])->assertSuccessful();
+
+        $this->assertSame(Ticket::PRICE_MODE_FIXED, $fijo->fresh()->price_mode);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $manual->fresh()->price_mode);
+    }
+
+    public function test_marcar_manuales_marca_los_boletos_eliminados(): void
+    {
+        $eliminado = $this->oldOneWay(50000);
+        $eliminado->delete();
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])->assertSuccessful();
+
+        $eliminado = Ticket::withTrashed()->findOrFail($eliminado->id);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $eliminado->price_mode);
+        $this->assertTrue($eliminado->trashed());
+    }
+
+    public function test_marcar_manuales_marca_un_pasaje_excluido_sin_repartirlo(): void
+    {
+        [$ida, $vuelta] = $this->oldRoundTrip(156000, outbound: ['payment_method' => 'transfer']);
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])->assertSuccessful();
+
+        $this->assertEquals(156000, $ida->fresh()->price);
+        $this->assertEquals(0, $vuelta->fresh()->price);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $ida->fresh()->price_mode);
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $vuelta->fresh()->price_mode);
+    }
+
+    public function test_sin_la_opcion_no_se_marca_ningun_boleto(): void
+    {
+        $soloIda = $this->oldOneWay(50000);
+
+        $this->artisan('tickets:repartir-precios')
+            ->doesntExpectOutputToContain('Se marcaron')
+            ->assertSuccessful();
+
+        $this->assertNull($soloIda->fresh()->price_mode);
+    }
+
+    public function test_marcar_manuales_se_deshace_si_cambia_un_total(): void
+    {
+        $soloIda = $this->oldOneWay(50000);
+        [$ida, $vuelta] = $this->oldRoundTrip(156000);
+
+        $this->app->make(Kernel::class)->registerCommand(new class extends SplitTicketPrices
+        {
+            protected function splitPair(Ticket $outbound, Ticket $return): void
+            {
+                parent::splitPair($outbound, $return);
+                $return->forceFill(['price' => (float) $return->price - 1])->save();
+            }
+        });
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])
+            ->expectsOutput('Algún total cambió: se deshizo el reparto y no se modificó ningún boleto.')
+            ->assertFailed();
+
+        $this->assertNull($soloIda->fresh()->price_mode);
+        $this->assertNull($ida->fresh()->price_mode);
+        $this->assertNull($vuelta->fresh()->price_mode);
+        $this->assertEquals(156000, $ida->fresh()->price);
+    }
+
+    public function test_la_simulacion_con_marcar_manuales_informa_sin_marcar(): void
+    {
+        $soloIda = $this->oldOneWay(50000);
+        $this->oldOneWay(40000, ['price_mode' => Ticket::PRICE_MODE_FIXED, 'child_insurance' => 0]);
+
+        $this->artisan('tickets:repartir-precios', ['--simular' => true, '--marcar-manuales' => true])
+            ->expectsTable(['Pasajes', 'Cantidad'], [
+                ['Pasajes a repartir', 0],
+                ['Ya repartidos antes', 0],
+                ['Excluidos: Con un tramo eliminado', 0],
+                ['Excluidos: De ventas eliminadas', 0],
+                ['Excluidos: Con métodos de pago distintos', 0],
+                ['Excluidos: Con la vuelta con precio propio', 0],
+                ['Excluidos: Con más de una ida o vuelta', 0],
+                ['Excluidos: Sin precio que repartir (ida en 0)', 0],
+                ['Boletos sin modo a marcar como manual', 1],
+            ])
+            ->expectsOutput('Simulación: no se modificó ningún boleto.')
+            ->assertSuccessful();
+
+        $this->assertNull($soloIda->fresh()->price_mode);
+    }
+
+    public function test_una_segunda_ejecucion_con_marcar_manuales_no_marca_nada(): void
+    {
+        $this->oldOneWay(50000);
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])->assertSuccessful();
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])
+            ->expectsOutput('Se marcaron 0 boletos sin modo como manuales.')
+            ->assertSuccessful();
+    }
+
+    public function test_marcar_manuales_no_deja_historial_ni_cambia_la_fecha_de_modificacion(): void
+    {
+        $soloIda = $this->oldOneWay(50000);
+        Ticket::query()->whereKey($soloIda->id)->toBase()->update(['updated_at' => '2026-10-10 09:00:00']);
+
+        $this->artisan('tickets:repartir-precios', ['--marcar-manuales' => true])->assertSuccessful();
+
+        $soloIda = $soloIda->fresh();
+        $this->assertSame(Ticket::PRICE_MODE_MANUAL, $soloIda->price_mode);
+        $this->assertSame('2026-10-10 09:00:00', $soloIda->updated_at->format('Y-m-d H:i:s'));
+        $this->assertSame(0, TicketEdit::query()->where('ticket_id', $soloIda->id)->count());
+    }
 }

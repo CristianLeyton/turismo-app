@@ -27,11 +27,17 @@ use Illuminate\Support\Facades\DB;
  * - Guarda el precio original en `price_before_split` y deja en el historial
  *   de cada boleto el cambio de precio a nombre del usuario 1.
  * - Es repetible: un par ya repartido no vuelve a tocarse.
+ * - Con `--marcar-manuales` (para una empresa que nunca usó el precio fijo)
+ *   pasa a "manual" todos los boletos sin modo, también los eliminados, sin
+ *   tocar precios ni `updated_at` y sin historial. Va en la misma transacción
+ *   y antes de la verificación de totales: si el reparto se deshace, no queda
+ *   ningún boleto marcado. Ver el cambio OpenSpec `correcciones-precio-por-boleto`.
  */
 class SplitTicketPrices extends Command
 {
     protected $signature = 'tickets:repartir-precios
-                            {--simular : Informa lo que haría sin modificar ningún boleto}';
+                            {--simular : Informa lo que haría sin modificar ningún boleto}
+                            {--marcar-manuales : Marca como "manual" los boletos sin modo de precio (solo para una empresa que nunca usó el precio fijo)}';
 
     protected $description = 'Reparte entre la ida y la vuelta el precio de los pasajes de ida y vuelta vendidos antes del precio por boleto';
 
@@ -53,6 +59,7 @@ class SplitTicketPrices extends Command
     public function handle(): int
     {
         $simulate = (bool) $this->option('simular');
+        $markManual = (bool) $this->option('marcar-manuales');
 
         if (! User::query()->whereKey(self::SYSTEM_USER_ID)->exists()) {
             $this->error('No existe el usuario '.self::SYSTEM_USER_ID.' (Super Administrador), a cuyo nombre queda el reparto en el historial. No se modificó ningún boleto.');
@@ -71,10 +78,12 @@ class SplitTicketPrices extends Command
                 $this->splitPair($outbound, $return);
             }
 
+            $marked = $markManual ? $this->markTicketsWithoutModeAsManual() : null;
+
             $after = $this->totalsSnapshot();
             $differences = $this->differences($before, $after);
 
-            $this->report($pairs->count(), $excluded, $already, $differences, $simulate);
+            $this->report($pairs->count(), $excluded, $already, $marked, $differences, $simulate);
 
             if ($differences !== []) {
                 DB::rollBack();
@@ -92,6 +101,10 @@ class SplitTicketPrices extends Command
 
             DB::commit();
             $this->info("Listo: se repartieron {$pairs->count()} pasajes.");
+
+            if ($marked !== null) {
+                $this->info("Se marcaron {$marked} boletos sin modo como manuales.");
+            }
 
             return self::SUCCESS;
         } catch (\Throwable $exception) {
@@ -205,6 +218,21 @@ class SplitTicketPrices extends Command
     }
 
     /**
+     * Pasa a "manual" todos los boletos sin modo de precio, incluidos los
+     * eliminados, en una sola consulta: sin eventos del modelo, sin tocar
+     * `updated_at` y sin historial, porque ningún precio cambia.
+     *
+     * @return int Cantidad de boletos marcados.
+     */
+    private function markTicketsWithoutModeAsManual(): int
+    {
+        return Ticket::withTrashed()
+            ->whereNull('price_mode')
+            ->toBase()
+            ->update(['price_mode' => Ticket::PRICE_MODE_MANUAL]);
+    }
+
+    /**
      * Suma de precios de los boletos vigentes, en centavos: por venta, y por
      * vendedor, día de venta y método de pago (lo que muestra Ventas).
      *
@@ -259,7 +287,7 @@ class SplitTicketPrices extends Command
      * @param  array<string, int>  $excluded
      * @param  array<string, array{0: int, 1: int}>  $differences
      */
-    private function report(int $toSplit, array $excluded, int $already, array $differences, bool $simulate): void
+    private function report(int $toSplit, array $excluded, int $already, ?int $marked, array $differences, bool $simulate): void
     {
         $this->line($simulate ? 'Simulación del reparto de precios' : 'Reparto de precios');
 
@@ -267,6 +295,10 @@ class SplitTicketPrices extends Command
 
         foreach (self::EXCLUSIONS as $key => $label) {
             $rows[] = ["Excluidos: {$label}", $excluded[$key]];
+        }
+
+        if ($marked !== null) {
+            $rows[] = ['Boletos sin modo a marcar como manual', $marked];
         }
 
         $this->table(['Pasajes', 'Cantidad'], $rows);

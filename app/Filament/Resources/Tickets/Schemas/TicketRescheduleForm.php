@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Tickets\Schemas;
 
+use App\Filament\Resources\Tickets\Pages\EditTicket\EditTicketForm;
 use App\Models\Bus;
 use App\Models\PaymentMethod;
 use App\Models\Schedule;
@@ -448,7 +449,11 @@ class TicketRescheduleForm
                             ->label('Método de pago')
                             ->options(fn (): array => PaymentMethod::options())
                             ->default(fn (LivewireComponent $livewire): ?string => self::ticket($livewire)?->payment_method)
-                            ->helperText('Si lo cambiás, cambia para todo el boleto.')
+                            ->helperText(function (LivewireComponent $livewire): ?string {
+                                $ticket = self::ticket($livewire);
+
+                                return $ticket ? EditTicketForm::passageNoticeFor($ticket, $ticket->passageTickets()) : null;
+                            })
                             ->native(false)
                             ->required(fn (Get $get): bool => (bool) $get('change_class'))
                             ->visible(fn (Get $get): bool => (bool) $get('change_class'))

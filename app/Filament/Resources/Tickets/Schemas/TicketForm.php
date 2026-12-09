@@ -510,9 +510,11 @@ class TicketForm
                                     ->displayFormat('d/m/Y')
                                     ->minDate(fn () => SaleCutoff::minSelectableDate())
                                     ->closeOnDateSelection()
-                                    ->disabledDates(fn (): array => ServiceDays::disabledTravelDatesForCurrentUser())
-                                    ->helperText(fn (Get $get): ?string => self::serviceDayWarning($get('departure_date')))
-                                    ->rules([fn (): Closure => self::serviceDayRule()])
+                                    // Días de servicio del tramo: bloquear una ruta (la ida) no
+                                    // bloquea la fecha si otra ruta hace el mismo recorrido.
+                                    ->disabledDates(fn (Get $get): array => ServiceDays::disabledTravelDatesForCurrentUser(self::segmentRouteIds($get)))
+                                    ->helperText(fn (Get $get): ?string => self::serviceDayWarning($get('departure_date'), self::serviceDayRouteIds($get)))
+                                    ->rules([fn (Get $get): Closure => self::serviceDayRule(self::serviceDayRouteIds($get))])
                                     ->live()->afterStateUpdated(function (Set $set, Get $get): void {
                                         $set('schedule_id', null); // Limpiar horario al cambiar fecha para revalidar horarios disponibles
                                         $set('trip_id', null);
@@ -590,6 +592,8 @@ class TicketForm
                                                 $get('origin_location_id'),
                                             ) === null);
 
+                                        $schedules = self::withServiceOn($schedules, $get('departure_date'));
+
                                         if ($schedules->isEmpty()) {
                                             return 'No hay horarios disponibles para esta ruta';
                                         }
@@ -630,6 +634,8 @@ class TicketForm
                                                 $get('origin_location_id'),
                                             ) === null)
                                             ->sortBy(fn ($schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE);
+
+                                        $schedules = self::withServiceOn($schedules, $get('departure_date'));
 
                                         if ($schedules->isEmpty()) {
                                             return [];
@@ -979,9 +985,9 @@ class TicketForm
 
                                         return $date->startOfDay();
                                     })
-                                    ->disabledDates(fn (): array => ServiceDays::disabledTravelDatesForCurrentUser())
-                                    ->helperText(fn (Get $get): ?string => self::serviceDayWarning($get('return_date')))
-                                    ->rules([fn (): Closure => self::serviceDayRule()])
+                                    ->disabledDates(fn (Get $get): array => ServiceDays::disabledTravelDatesForCurrentUser(self::segmentRouteIds($get, 'vuelta')))
+                                    ->helperText(fn (Get $get): ?string => self::serviceDayWarning($get('return_date'), self::serviceDayRouteIds($get, 'vuelta')))
+                                    ->rules([fn (Get $get): Closure => self::serviceDayRule(self::serviceDayRouteIds($get, 'vuelta'))])
                                     /*                                     ->helperText(function (Get $get) {
                                                                             $departureDate = $get('departure_date');
                                                                             if ($departureDate) {
@@ -1089,6 +1095,8 @@ class TicketForm
                                             $get('destination_location_id'),
                                         ) === null);
 
+                                        $schedules = self::withServiceOn($schedules, $get('return_date'));
+
                                         if ($schedules->isEmpty()) {
                                             if ($isSameDay && $departureTime) {
                                                 return 'No hay horarios disponibles (el horario de vuelta debe ser posterior al de ida)';
@@ -1160,6 +1168,8 @@ class TicketForm
                                             $schedule,
                                             $get('destination_location_id'),
                                         ) === null);
+
+                                        $schedules = self::withServiceOn($schedules, $get('return_date'));
 
                                         return $schedules->mapWithKeys(fn ($schedule) => [
                                             $schedule->id => self::scheduleOptionLabel($schedule),
@@ -2793,6 +2803,8 @@ class TicketForm
             (int) $fromLocationId,
         ) === null);
 
+        $schedules = self::withServiceOn($schedules, $date);
+
         return $schedules->count() === 1
             ? (int) $schedules->first()->getKey()
             : null;
@@ -3035,10 +3047,57 @@ class TicketForm
 
     /**
      * Aviso para quien tiene el permiso de días sin servicio y eligió uno.
+     *
+     * @param  list<int>  $routeIds
      */
-    private static function serviceDayWarning(mixed $date): ?string
+    private static function serviceDayWarning(mixed $date, array $routeIds): ?string
     {
-        return ServiceDays::userCanBypass() ? ServiceDays::warning($date) : null;
+        return ServiceDays::userCanBypass() ? ServiceDays::warning($date, $routeIds) : null;
+    }
+
+    /**
+     * Rutas del tramo de un calendario (ida: origen a destino; vuelta: al
+     * revés), de los colectivos de la línea elegida.
+     *
+     * @return list<int>
+     */
+    private static function segmentRouteIds(Get $get, string $leg = 'ida'): array
+    {
+        [$fromLocationId, $toLocationId] = $leg === 'vuelta'
+            ? [$get('destination_location_id'), $get('origin_location_id')]
+            : [$get('origin_location_id'), $get('destination_location_id')];
+
+        return ServiceDays::routeIdsForSegment($fromLocationId, $toLocationId, self::lineBusIds($get('bus_id')) ?: null);
+    }
+
+    /**
+     * Rutas contra las que se valida la fecha de un tramo: la del horario ya
+     * elegido o, si todavía no hay horario, las del tramo.
+     *
+     * @return list<int>
+     */
+    private static function serviceDayRouteIds(Get $get, string $leg = 'ida'): array
+    {
+        $scheduleId = $get($leg === 'vuelta' ? 'return_schedule_id' : 'schedule_id');
+        $routeId = filled($scheduleId) ? Schedule::query()->whereKey($scheduleId)->value('route_id') : null;
+
+        return $routeId !== null ? [(int) $routeId] : self::segmentRouteIds($get, $leg);
+    }
+
+    /**
+     * Horarios cuya ruta tiene servicio en la fecha (App\Support\ServiceDays).
+     * Con el permiso de días sin servicio se ofrecen todos.
+     *
+     * @param  Collection<int, Schedule>  $schedules
+     * @return Collection<int, Schedule>
+     */
+    private static function withServiceOn(Collection $schedules, mixed $date): Collection
+    {
+        if (blank($date) || ServiceDays::userCanBypass()) {
+            return $schedules;
+        }
+
+        return $schedules->filter(fn (Schedule $schedule): bool => ServiceDays::hasService($date, (int) $schedule->route_id));
     }
 
     /**
@@ -3068,12 +3127,15 @@ class TicketForm
     }
 
     /**
-     * Regla de validación: la fecha debe tener servicio, salvo permiso.
+     * Regla de validación: la fecha debe tener servicio en las rutas del
+     * tramo (o la del horario elegido), salvo permiso.
+     *
+     * @param  list<int>  $routeIds
      */
-    private static function serviceDayRule(): Closure
+    private static function serviceDayRule(array $routeIds): Closure
     {
-        return function (string $attribute, mixed $value, Closure $fail): void {
-            $reason = ServiceDays::blockReason($value);
+        return function (string $attribute, mixed $value, Closure $fail) use ($routeIds): void {
+            $reason = ServiceDays::blockReason($value, routeIds: $routeIds);
 
             if ($reason !== null) {
                 $fail($reason);

@@ -83,10 +83,34 @@ class ServiceDaysTripFormTest extends TestCase
             ->assertCanNotSeeTableRecords([$mondayTrip]);
     }
 
-    private function tripDateField(): DatePicker
+    public function test_sin_permiso_la_ruta_bloqueada_rechaza_la_fecha_y_la_opuesta_la_acepta(): void
+    {
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $bus = \App\Models\Bus::create(['name' => 'Linea T', 'plate' => 'TTT111', 'seat_count' => 4, 'floors' => 1]);
+        $ida = \App\Models\Route::create(['name' => 'Orán - Salta T', 'bus_id' => $bus->id, 'is_active' => true]);
+        $vuelta = \App\Models\Route::create(['name' => 'Salta - Orán T', 'bus_id' => $bus->id, 'is_active' => true]);
+        \App\Models\Setting::set(\App\Models\Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-10-06', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+        ]));
+
+        $idaField = $this->tripDateField($ida->id);
+        $this->assertContains('2026-10-06', $idaField->getDisabledDates());
+        $this->assertTrue($this->validate($idaField, '2026-10-06')->fails());
+
+        $vueltaField = $this->tripDateField($vuelta->id);
+        $this->assertNotContains('2026-10-06', $vueltaField->getDisabledDates());
+        $this->assertFalse($this->validate($vueltaField, '2026-10-06')->fails());
+    }
+
+    private function tripDateField(?int $routeId = null): DatePicker
     {
         $livewire = Livewire::test(ManageTrips::class)->instance();
-        $schema = TripResource::form(Schema::make($livewire)->operation('create'));
+
+        // El estado del formulario vive en el primer modal montado, como en
+        // la acción de crear: así el campo lee la ruta elegida.
+        $livewire->mountedActions = [['data' => ['route_id' => $routeId]]];
+        $schema = TripResource::form(Schema::make($livewire)->operation('create')->statePath('mountedActions.0.data'));
 
         return collect($schema->getComponents())
             ->first(fn ($component) => $component instanceof DatePicker && $component->getName() === 'trip_date');

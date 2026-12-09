@@ -446,15 +446,47 @@ class RescheduleTicketPageTest extends TestCase
             ->set('data.schedule_id', $ticket->trip->schedule_id)
             ->set('data.seat_ids', [$ticket->seat_id])
             ->call('confirmReschedule')
-            ->assertNotified(
-                \Filament\Notifications\Notification::make()
-                    ->title('No se pudo reprogramar')
-                    ->body('El 07/10/2026 es un día sin servicio (Paro). Elegí otra fecha.')
-                    ->danger()
-                    ->persistent(),
-            );
+            // El horario de una ruta sin servicio ya no se ofrece, así que el
+            // formulario lo rechaza antes de llegar al control del servidor
+            // (cubierto en TicketRescheduleServiceTest).
+            ->assertHasErrors(['data.schedule_id']);
 
         $this->assertSame($originalTripId, (int) $ticket->refresh()->trip_id, 'El boleto no debe moverse.');
+    }
+
+    public function test_sin_permiso_no_se_ofrecen_horarios_de_la_ruta_bloqueada(): void
+    {
+        $this->actingAs($this->admin);
+
+        $ticket = $this->createOneWayTicket();
+        $blockedRoute = $ticket->trip->route;
+
+        // Otra ruta que hace el mismo recorrido, con servicio ese día.
+        $otherRoute = Route::create(['name' => 'Orán - Salta P (noche)', 'bus_id' => $blockedRoute->bus_id, 'is_active' => true]);
+        RouteStop::create(['route_id' => $otherRoute->id, 'location_id' => $ticket->origin_location_id, 'stop_order' => 1]);
+        RouteStop::create(['route_id' => $otherRoute->id, 'location_id' => $ticket->destination_location_id, 'stop_order' => 2]);
+        $otherSchedule = Schedule::create([
+            'route_id' => $otherRoute->id,
+            'name' => 'Noche P',
+            'departure_time' => '22:00',
+            'arrival_time' => '23:59',
+            'is_active' => true,
+        ]);
+
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-10-07', 'has_service' => false, 'reason' => 'Paro', 'route_ids' => [$blockedRoute->id]],
+        ]));
+
+        $component = Livewire::test(RescheduleTicket::class, ['record' => $ticket->id])
+            ->set('data.date', '2026-10-07');
+
+        $fields = collect($component->instance()->form->getFlatFields(withHidden: true));
+
+        $this->assertNotContains('2026-10-07', $fields->first(fn ($field) => $field->getName() === 'date')->getDisabledDates());
+        $this->assertSame(
+            [$otherSchedule->id],
+            array_keys($fields->first(fn ($field) => $field->getName() === 'schedule_id')->getOptions()),
+        );
     }
 
     public function test_el_tramo_de_vuelta_se_rotula_y_se_acota_contra_la_ida(): void

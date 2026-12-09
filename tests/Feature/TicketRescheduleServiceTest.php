@@ -481,6 +481,44 @@ class TicketRescheduleServiceTest extends TestCase
         $this->assertSame('2026-10-01', $ticketIda->refresh()->trip->trip_date->format('Y-m-d'));
     }
 
+    public function test_sin_permiso_rechaza_mover_a_la_ruta_bloqueada_y_nombra_la_ruta(): void
+    {
+        $ticket = $this->createRoundTripSale('2026-10-01', '2026-10-08');
+        $this->blockRouteOn('2026-10-05', $this->routeIda);
+
+        try {
+            $this->service->reschedule($ticket, [
+                'scope' => 'outbound',
+                'date' => '2026-10-05',
+                'schedule_id' => $this->scheduleIda->id,
+                'seat_id' => Seat::where('bus_id', $this->bus1->id)->where('seat_number', '3')->first()->id,
+            ]);
+            $this->fail('Debió rechazar la ruta sin servicio.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('05/10/2026 es un día sin servicio para Orán - Salta', $e->errors()['date'][0]);
+        }
+
+        $this->assertSame('2026-10-01', $ticket->refresh()->trip->trip_date->format('Y-m-d'));
+    }
+
+    public function test_sin_permiso_mueve_la_vuelta_el_dia_que_solo_la_ida_esta_bloqueada(): void
+    {
+        $ticketIda = $this->createRoundTripSale('2026-10-01', '2026-10-08');
+        $this->blockRouteOn('2026-10-05', $this->routeIda);
+
+        $this->service->reschedule($ticketIda, [
+            'scope' => 'both',
+            'date' => '2026-10-02',
+            'schedule_id' => $this->scheduleIda->id,
+            'seat_id' => Seat::where('bus_id', $this->bus1->id)->where('seat_number', '4')->first()->id,
+            'return_date' => '2026-10-05',
+            'return_schedule_id' => $this->scheduleVuelta->id,
+            'return_seat_id' => Seat::where('bus_id', $this->bus1->id)->where('seat_number', '4')->first()->id,
+        ]);
+
+        $this->assertSame('2026-10-05', $this->returnLegOf($ticketIda->refresh())->trip->trip_date->format('Y-m-d'));
+    }
+
     public function test_con_permiso_mueve_a_un_dia_sin_servicio(): void
     {
         $ticket = $this->createRoundTripSale('2026-10-01', '2026-10-08');
@@ -796,6 +834,13 @@ class TicketRescheduleServiceTest extends TestCase
     }
 
     // ====================== Una persona por viaje ======================
+
+    private function blockRouteOn(string $date, Route $route): void
+    {
+        \App\Models\Setting::set(\App\Models\Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => $date, 'has_service' => false, 'reason' => null, 'route_ids' => [$route->id]],
+        ]));
+    }
 
     private function tripFor(Schedule $schedule, Route $route, string $date): Trip
     {

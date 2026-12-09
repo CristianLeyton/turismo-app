@@ -92,16 +92,27 @@ class TripResource extends Resource
                     ->visibleOn('create')
                     ->displayFormat('d/m/Y')
                     ->native(false)
-                    ->disabledDates(fn (): array => ServiceDays::disabledTravelDatesForCurrentUser())
-                    ->helperText(fn (Get $get): ?string => ServiceDays::userCanBypass() ? ServiceDays::warning($get('trip_date')) : null)
-                    ->rules([fn (): Closure => function (string $attribute, mixed $value, Closure $fail): void {
-                        $reason = ServiceDays::blockReason($value);
+                    // Días de servicio de la ruta elegida (sin ruta, la regla general).
+                    ->disabledDates(fn (Get $get): array => ServiceDays::disabledTravelDatesForCurrentUser(self::serviceDayRouteIds($get('route_id'))))
+                    ->helperText(fn (Get $get): ?string => ServiceDays::userCanBypass() ? ServiceDays::warning($get('trip_date'), self::serviceDayRouteIds($get('route_id'))) : null)
+                    ->rules([fn (Get $get): Closure => function (string $attribute, mixed $value, Closure $fail) use ($get): void {
+                        $reason = ServiceDays::blockReason($value, routeIds: self::serviceDayRouteIds($get('route_id')));
 
                         if ($reason !== null) {
                             $fail($reason);
                         }
                     }]),
             ]);
+    }
+
+    /**
+     * Ruta contra la que se evalúa la fecha del viaje, o null sin ruta.
+     *
+     * @return list<int>|null
+     */
+    private static function serviceDayRouteIds(mixed $routeId): ?array
+    {
+        return filled($routeId) ? [(int) $routeId] : null;
     }
 
     public static function table(Table $table): Table

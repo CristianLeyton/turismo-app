@@ -101,8 +101,12 @@ class TicketRescheduleForm
                             ->native(false)
                             ->displayFormat('d/m/Y')
                             ->closeOnDateSelection()
-                            ->disabledDates(fn (): array => ServiceDays::disabledTravelDatesForCurrentUser())
-                            ->helperText(fn (Get $get): ?string => ServiceDays::userCanBypass() ? ServiceDays::warning($get('date')) : null)
+                            // Días de servicio del tramo del boleto (bloquear una ruta no
+                            // bloquea la fecha si otra ruta hace el mismo recorrido).
+                            ->disabledDates(fn (LivewireComponent $livewire): array => ServiceDays::disabledTravelDatesForCurrentUser(self::segmentRouteIds(self::ticket($livewire))))
+                            ->helperText(fn (Get $get, LivewireComponent $livewire): ?string => ServiceDays::userCanBypass()
+                                ? ServiceDays::warning($get('date'), self::serviceDayRouteIds($get('schedule_id'), self::ticket($livewire)))
+                                : null)
                             // Cruzado: la ida no puede quedar después de la vuelta.
                             // Si se está eligiendo una vuelta nueva (scope "both")
                             // el tope se relaja hasta que esa fecha exista, para
@@ -169,6 +173,7 @@ class TicketRescheduleForm
                                     (int) $ticket->origin_location_id,
                                     (int) $ticket->destination_location_id,
                                     $ticket,
+                                    $get('date'),
                                 );
                             })
                             ->afterStateUpdated(function (Set $set, Get $get, LivewireComponent $livewire, $state) {
@@ -272,8 +277,10 @@ class TicketRescheduleForm
                             ->native(false)
                             ->displayFormat('d/m/Y')
                             ->closeOnDateSelection()
-                            ->disabledDates(fn (): array => ServiceDays::disabledTravelDatesForCurrentUser())
-                            ->helperText(fn (Get $get): ?string => ServiceDays::userCanBypass() ? ServiceDays::warning($get('return_date')) : null)
+                            ->disabledDates(fn (LivewireComponent $livewire): array => ServiceDays::disabledTravelDatesForCurrentUser(self::segmentRouteIds(self::ticket($livewire), reversed: true)))
+                            ->helperText(fn (Get $get, LivewireComponent $livewire): ?string => ServiceDays::userCanBypass()
+                                ? ServiceDays::warning($get('return_date'), self::serviceDayRouteIds($get('return_schedule_id'), self::ticket($livewire), reversed: true))
+                                : null)
                             // Cruzado: la vuelta no puede salir antes que la ida
                             // elegida (o que hoy, si todavía no se eligió la ida).
                             ->minDate(function (Get $get) {
@@ -311,6 +318,7 @@ class TicketRescheduleForm
                                     (int) $ticket->destination_location_id,
                                     (int) $ticket->origin_location_id,
                                     $ticket,
+                                    $get('return_date'),
                                 );
                             })
                             ->afterStateUpdated(function (Set $set, Get $get, LivewireComponent $livewire, $state) {
@@ -552,6 +560,42 @@ class TicketRescheduleForm
         return $start->gte(Carbon::today()) ? $start : null;
     }
 
+    /**
+     * Rutas del tramo del boleto (invertido para la vuelta de "ambos"), de
+     * los colectivos de su línea si el boleto tiene colectivo.
+     *
+     * @return list<int>
+     */
+    private static function segmentRouteIds(?Ticket $ticket, bool $reversed = false): array
+    {
+        if (! $ticket) {
+            return [];
+        }
+
+        [$fromLocationId, $toLocationId] = $reversed
+            ? [$ticket->destination_location_id, $ticket->origin_location_id]
+            : [$ticket->origin_location_id, $ticket->destination_location_id];
+
+        return ServiceDays::routeIdsForSegment(
+            $fromLocationId,
+            $toLocationId,
+            filled($ticket->bus_id) ? Bus::idsInSameLineAs($ticket->bus_id) : null,
+        );
+    }
+
+    /**
+     * Rutas contra las que se avisa la fecha: la del horario elegido o, sin
+     * horario, las del tramo.
+     *
+     * @return list<int>
+     */
+    private static function serviceDayRouteIds(mixed $scheduleId, ?Ticket $ticket, bool $reversed = false): array
+    {
+        $routeId = filled($scheduleId) ? Schedule::query()->whereKey($scheduleId)->value('route_id') : null;
+
+        return $routeId !== null ? [(int) $routeId] : self::segmentRouteIds($ticket, $reversed);
+    }
+
     private static function resetOutboundSearch(Set $set): void
     {
         $set('trip_id', null);
@@ -586,10 +630,14 @@ class TicketRescheduleForm
      * guardado (venta con colectivo obligatorio) se ofrecen horarios de todos
      * los colectivos de su línea, con el nombre del colectivo en la etiqueta;
      * para boletos viejos se mantiene el comportamiento anterior (cualquier
-     * horario que cubra el segmento, sin forzar el bus).
+     * horario que cubra el segmento, sin forzar el bus). Con una fecha, sin
+     * el permiso de días sin servicio, no se ofrecen horarios de rutas sin
+     * servicio ese día.
      */
-    private static function scheduleOptions(int $originId, int $destinationId, ?Ticket $ticket = null): array
+    private static function scheduleOptions(int $originId, int $destinationId, ?Ticket $ticket = null, mixed $date = null): array
     {
+        $filterByService = filled($date) && ! ServiceDays::userCanBypass();
+
         return Schedule::query()
             ->bookable()
             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $originId))
@@ -598,6 +646,7 @@ class TicketRescheduleForm
             ->with(['route.stops', 'route.bus'])
             ->get()
             ->filter(fn (Schedule $schedule) => $schedule->route->isValidSegment($originId, $destinationId))
+            ->filter(fn (Schedule $schedule) => ! $filterByService || ServiceDays::hasService($date, (int) $schedule->route_id))
             ->sortBy(fn (Schedule $schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE)
             ->mapWithKeys(fn (Schedule $schedule) => [
                 $schedule->id => $schedule->route->bus?->name !== null

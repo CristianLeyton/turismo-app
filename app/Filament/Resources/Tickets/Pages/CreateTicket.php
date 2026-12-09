@@ -910,12 +910,15 @@ class CreateTicket extends CreateRecord
 
     /**
      * Guard final de días de servicio (App\Support\ServiceDays): la fecha del
-     * viaje del tramo tiene que tener servicio, salvo con el permiso
-     * `tickets.vender_dia_sin_servicio`.
+     * viaje del tramo tiene que tener servicio en la ruta del viaje, salvo
+     * con el permiso `tickets.vender_dia_sin_servicio`.
      */
     private function assertServiceDay(?Trip $trip, string $leg): void
     {
-        $reason = ServiceDays::blockReason($trip?->trip_date);
+        $reason = ServiceDays::blockReason(
+            $trip?->trip_date,
+            routeIds: filled($trip?->route_id) ? [(int) $trip->route_id] : null,
+        );
 
         if ($reason === null) {
             return;

@@ -137,6 +137,28 @@ class ClientPanelTicketsTest extends TestCase
         ];
     }
 
+    /**
+     * @param  list<int>  $routeIds
+     */
+    private function blockRoutesOn(string $date, array $routeIds): void
+    {
+        \App\Models\Setting::set(\App\Models\Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => $date, 'has_service' => false, 'reason' => null, 'route_ids' => $routeIds],
+        ]));
+    }
+
+    /**
+     * Fechas deshabilitadas del calendario del panel de clientes.
+     *
+     * @return list<string>
+     */
+    private function clientCalendar(Ticket $ticket): array
+    {
+        return collect(\App\Filament\Client\Schemas\ClientTicketAssignForm::make($ticket))
+            ->first(fn ($component) => $component->getName() === 'date')
+            ->getDisabledDates();
+    }
+
     private function identify(string $dni): void
     {
         $this->actingAs(Clients::query()->where('dni', $dni)->firstOrFail(), 'client');
@@ -595,6 +617,60 @@ class ClientPanelTicketsTest extends TestCase
             $this->fail('Debió rechazar el día sin servicio.');
         } catch (ValidationException $e) {
             $this->assertStringContainsString('04/10/2026 es un día sin servicio', $e->errors()['date'][0]);
+        }
+
+        $this->assertNull($f['ticket']->fresh()->trip_id);
+    }
+
+    public function test_el_calendario_del_cliente_deshabilita_el_dia_sin_servicio_de_su_ruta(): void
+    {
+        $f = $this->createPendingTicket('11223344');
+        $other = $this->createPendingTicket('55667788');
+        $this->blockRoutesOn('2026-10-06', [$f['route']->id]);
+
+        $this->assertContains('2026-10-06', $this->clientCalendar($f['ticket']));
+        $this->assertNotContains('2026-10-06', $this->clientCalendar($other['ticket']), 'Otra ruta sigue con servicio ese día.');
+    }
+
+    public function test_el_cliente_no_ve_horarios_de_una_ruta_sin_servicio(): void
+    {
+        $f = $this->createPendingTicket('11223344');
+
+        // Otra ruta que hace el mismo recorrido, con servicio ese día.
+        $route = BusRoute::create(['name' => 'Ruta paralela', 'bus_id' => $f['bus']->id, 'is_active' => true]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['origin']->id, 'stop_order' => 1]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['destination']->id, 'stop_order' => 2]);
+        $parallel = Schedule::create([
+            'route_id' => $route->id,
+            'name' => 'Noche',
+            'departure_time' => '22:00',
+            'arrival_time' => '23:00',
+            'is_active' => true,
+        ]);
+        $this->blockRoutesOn('2026-10-06', [$f['route']->id]);
+
+        $options = (new \ReflectionMethod(\App\Filament\Client\Schemas\ClientTicketAssignForm::class, 'scheduleOptions'))
+            ->invoke(null, $f['origin']->id, $f['destination']->id, '2026-10-06');
+
+        $this->assertNotContains('2026-10-06', $this->clientCalendar($f['ticket']));
+        $this->assertSame([$parallel->id], array_keys($options));
+    }
+
+    public function test_el_cliente_no_puede_asignar_un_horario_de_una_ruta_sin_servicio(): void
+    {
+        $f = $this->createPendingTicket('11223344');
+        $this->blockRoutesOn('2026-10-06', [$f['route']->id]);
+        $this->identify($f['client']->dni);
+
+        try {
+            app(ClientTicketAssignmentService::class)->assign($f['ticket'], [
+                'date' => '2026-10-06',
+                'schedule_id' => $f['schedule']->id,
+                'seat_id' => Seat::where('bus_id', $f['bus']->id)->first()->id,
+            ]);
+            $this->fail('Debió rechazar la ruta sin servicio.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString("06/10/2026 es un día sin servicio para {$f['route']->name}", $e->errors()['date'][0]);
         }
 
         $this->assertNull($f['ticket']->fresh()->trip_id);

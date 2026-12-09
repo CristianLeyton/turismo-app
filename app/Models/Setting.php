@@ -80,9 +80,9 @@ class Setting extends Model
      */
     public const SERVICE_EXCEPTIONS = 'service_days.exceptions';
 
-    /** @var list<array{date: string, has_service: bool, reason: ?string}> */
+    /** @var list<array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}> */
     public const SERVICE_EXCEPTIONS_DEFAULT = [
-        ['date' => '2026-09-13', 'has_service' => true, 'reason' => null],
+        ['date' => '2026-09-13', 'has_service' => true, 'reason' => null, 'route_ids' => []],
     ];
 
     /**
@@ -493,9 +493,11 @@ class Setting extends Model
 
     /**
      * Excepciones por fecha a los días de servicio. Sin configuración
-     * guardada, el domingo 13/09/2026 con servicio.
+     * guardada, el domingo 13/09/2026 con servicio. `route_ids` vacío
+     * significa que la excepción aplica a todas las rutas (las guardadas
+     * antes de que existieran las rutas se leen así).
      *
-     * @return list<array{date: string, has_service: bool, reason: ?string}>
+     * @return list<array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}>
      */
     public static function serviceExceptions(): array
     {
@@ -516,10 +518,31 @@ class Setting extends Model
                 'date' => (string) $exception['date'],
                 'has_service' => (bool) ($exception['has_service'] ?? false),
                 'reason' => filled($exception['reason'] ?? null) ? (string) $exception['reason'] : null,
+                'route_ids' => self::normalizeRouteIds($exception['route_ids'] ?? []),
             ];
         }
 
         return $exceptions;
+    }
+
+    /**
+     * Ids de ruta como enteros positivos, sin repetir y ordenados.
+     *
+     * @return list<int>
+     */
+    public static function normalizeRouteIds(mixed $routeIds): array
+    {
+        if (! is_array($routeIds)) {
+            return [];
+        }
+
+        $ids = array_values(array_unique(array_filter(
+            array_map(fn (mixed $id): int => is_numeric($id) ? (int) $id : 0, $routeIds),
+            fn (int $id): bool => $id > 0,
+        )));
+        sort($ids);
+
+        return $ids;
     }
 
     /**

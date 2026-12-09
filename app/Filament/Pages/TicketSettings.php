@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Models\Route;
 use App\Models\Seat;
 use App\Models\SeatClass;
 use App\Models\Setting;
@@ -162,6 +163,12 @@ class TicketSettings extends Page
                 'date' => $exception['date'],
                 'has_service' => $exception['has_service'] ? '1' : '0',
                 'reason' => $exception['reason'],
+                // Solo las rutas que siguen existiendo: una ruta eliminada no
+                // está entre las opciones y trabaría el guardado.
+                'route_ids' => array_map('strval', array_values(array_intersect(
+                    $exception['route_ids'],
+                    array_keys(self::exceptionRouteOptions()),
+                ))),
             ], array_filter(
                 Setting::serviceExceptions(),
                 fn (array $exception): bool => $exception['date'] >= $today,
@@ -759,12 +766,12 @@ class TicketSettings extends Page
 
                     Repeater::make('service_exceptions')
                         ->label('Excepciones por fecha')
-                        ->helperText('Una excepción manda sobre el día de la semana.')
+                        ->helperText('Una excepción manda sobre el día de la semana. Sin rutas elegidas, aplica a todas.')
                         ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Ej.: «Con servicio» para un domingo especial, «Sin servicio» para un feriado.')
                         ->addActionLabel('Agregar excepción')
                         ->defaultItems(0)
                         ->reorderable(false)
-                        ->columns(3)
+                        ->columns(4)
                         ->schema([
                             DatePicker::make('date')
                                 ->label('Fecha')
@@ -791,6 +798,18 @@ class TicketSettings extends Page
                                     'required' => 'Elegí el tipo.',
                                 ]),
 
+                            // Bloquear o habilitar un solo sentido (por ejemplo, la
+                            // ida) sin tocar el resto de las rutas ese día.
+                            Select::make('route_ids')
+                                ->label('Rutas')
+                                ->multiple()
+                                ->options(fn (): array => self::exceptionRouteOptions())
+                                ->placeholder('Todas las rutas')
+                                ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Ej.: «Sin servicio» solo para la ruta de ida, para seguir vendiendo la vuelta ese día.')
+                                ->validationMessages([
+                                    'in' => 'Elegí rutas de la lista.',
+                                ]),
+
                             TextInput::make('reason')
                                 ->label('Motivo')
                                 ->placeholder('Opcional, por ejemplo "Navidad"')
@@ -801,6 +820,23 @@ class TicketSettings extends Page
                         ]),
                 ]),
         ];
+    }
+
+    /**
+     * Rutas que se pueden elegir en una excepción: las no eliminadas, por
+     * nombre, con las inactivas marcadas.
+     *
+     * @return array<int, string>
+     */
+    protected static function exceptionRouteOptions(): array
+    {
+        return Route::query()
+            ->orderBy('name')
+            ->get(['id', 'name', 'is_active'])
+            ->mapWithKeys(fn (Route $route): array => [
+                $route->id => $route->is_active ? $route->name : "{$route->name} (inactiva)",
+            ])
+            ->all();
     }
 
     /**
@@ -1090,6 +1126,10 @@ class TicketSettings extends Page
                     'date' => Carbon::parse($exception['date'])->format('Y-m-d'),
                     'has_service' => (bool) (int) ($exception['has_service'] ?? 0),
                     'reason' => filled($exception['reason'] ?? null) ? trim($exception['reason']) : null,
+                    'route_ids' => array_values(array_intersect(
+                        Setting::normalizeRouteIds($exception['route_ids'] ?? []),
+                        array_keys(self::exceptionRouteOptions()),
+                    )),
                 ])
                 ->sortBy('date')
                 ->values()

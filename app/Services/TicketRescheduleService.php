@@ -282,10 +282,10 @@ class TicketRescheduleService
 
         // Días de servicio: la fecha confirmada (aunque sea la misma que ya
         // tenía el boleto) tiene que tener servicio, salvo con el permiso.
-        $this->assertServiceDay($data['date'] ?? null, 'date', $allowServiceDayBypass);
+        $this->assertServiceDay($data['date'] ?? null, 'date', $allowServiceDayBypass, $data['schedule_id'] ?? null);
 
         if ($scope === 'both') {
-            $this->assertServiceDay($data['return_date'] ?? null, 'return_date', $allowServiceDayBypass);
+            $this->assertServiceDay($data['return_date'] ?? null, 'return_date', $allowServiceDayBypass, $data['return_schedule_id'] ?? null);
         }
 
         // ---- Resolución de viajes destino ----
@@ -1060,13 +1060,16 @@ class TicketRescheduleService
     }
 
     /**
-     * Rechaza una fecha sin servicio (App\Support\ServiceDays).
+     * Rechaza una fecha sin servicio en la ruta del horario elegido
+     * (App\Support\ServiceDays). Sin horario rige la regla sin ruta; el
+     * horario se valida después.
      *
      * @throws ValidationException
      */
-    private function assertServiceDay(mixed $date, string $field, bool $allowBypass): void
+    private function assertServiceDay(mixed $date, string $field, bool $allowBypass, mixed $scheduleId): void
     {
-        $reason = ServiceDays::blockReason($date, $allowBypass);
+        $routeId = filled($scheduleId) ? Schedule::query()->whereKey($scheduleId)->value('route_id') : null;
+        $reason = ServiceDays::blockReason($date, $allowBypass, $routeId !== null ? [(int) $routeId] : null);
 
         if ($reason !== null) {
             throw ValidationException::withMessages([$field => $reason]);

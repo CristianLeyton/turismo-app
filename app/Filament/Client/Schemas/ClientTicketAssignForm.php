@@ -105,8 +105,9 @@ class ClientTicketAssignForm
                 ->native(false)
                 ->displayFormat('d/m/Y')
                 ->closeOnDateSelection()
-                // Días de servicio: siempre filtrado, sin excepción por permiso.
-                ->disabledDates(fn (): array => ServiceDays::disabledTravelDates())
+                // Días de servicio del tramo del boleto: siempre filtrado, sin
+                // excepción por permiso.
+                ->disabledDates(fn (): array => ServiceDays::disabledTravelDates(ServiceDays::routeIdsForSegment($originId, $destinationId)))
                 ->live()
                 ->afterStateUpdated(function (Set $set, Get $get, $state) use ($originId, $destinationId) {
                     $set('trip_id', null);
@@ -313,6 +314,8 @@ class ClientTicketAssignForm
             ->get()
             ->filter(fn ($schedule) => $schedule->route->isValidSegment($originId, $destinationId))
             ->filter(fn (\App\Models\Schedule $schedule) => blank($date) || ClientAdvanceNotice::allows($schedule, $date))
+            // Sin horarios de rutas sin servicio ese día (nunca con el permiso).
+            ->filter(fn (\App\Models\Schedule $schedule) => blank($date) || ServiceDays::hasService($date, (int) $schedule->route_id))
             ->sortBy(fn (\App\Models\Schedule $schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE)
             ->mapWithKeys(fn (\App\Models\Schedule $schedule) => [$schedule->id => $schedule->display_name])
             ->toArray();

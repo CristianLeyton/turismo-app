@@ -179,7 +179,183 @@ class ServiceDaysSaleTest extends TestCase
         $this->assertSame(1, Sale::count());
     }
 
+    // ====================== Por ruta ======================
+
+    public function test_con_la_ida_bloqueada_el_calendario_de_ida_bloquea_y_el_de_vuelta_no(): void
+    {
+        $f = $this->makeFixture();
+        $this->makeReturnRoute($f);
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $page = $this->mountWizard($f)->fillForm([
+            'departure_date' => '2026-09-30',
+            'is_round_trip' => true,
+        ]);
+
+        $this->assertContains(self::NO_SERVICE_DATE, $this->field($page, 'departure_date')->getDisabledDates());
+        $this->assertNotContains(self::NO_SERVICE_DATE, $this->field($page, 'return_date')->getDisabledDates());
+    }
+
+    public function test_sin_permiso_el_paso_1_no_avanza_con_la_ida_bloqueada_y_nombra_la_ruta(): void
+    {
+        $f = $this->makeFixture();
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $page = $this->mountWizard($f);
+        $page->call('callSchemaComponentMethod', 'form.data::wizard', 'nextStep', ['currentStepIndex' => 0]);
+
+        $page->assertNotDispatched('next-wizard-step');
+        $this->assertStringContainsString(
+            '01/10/2026 es un día sin servicio para Orán - Salta S (Paro)',
+            implode(' ', $page->errors()->get('data.departure_date')),
+        );
+    }
+
+    public function test_sin_permiso_el_paso_1_avanza_en_el_sentido_que_no_esta_bloqueado(): void
+    {
+        $f = $this->makeFixture();
+        $return = $this->makeReturnRoute($f);
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $page = Livewire::test(CreateTicket::class)->fillForm([
+            'bus_id' => (string) $f['bus']->id,
+            'origin_location_id' => (string) $f['destination']->id,
+            'destination_location_id' => (string) $f['origin']->id,
+            'departure_date' => self::NO_SERVICE_DATE,
+            'schedule_id' => (string) $return['schedule']->id,
+            'passengers_count' => '1',
+        ]);
+        $page->call('callSchemaComponentMethod', 'form.data::wizard', 'nextStep', ['currentStepIndex' => 0]);
+
+        $page->assertDispatched('next-wizard-step');
+    }
+
+    public function test_sin_permiso_no_se_ofrecen_horarios_de_la_ruta_bloqueada(): void
+    {
+        $f = $this->makeFixture();
+        $other = $this->makeParallelRoute($f);
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $page = $this->mountWizard($f)->fillForm(['schedule_id' => null]);
+
+        $this->assertNotContains(self::NO_SERVICE_DATE, $this->field($page, 'departure_date')->getDisabledDates());
+        $this->assertSame([$other->id], array_keys($this->field($page, 'schedule_id')->getOptions()));
+    }
+
+    public function test_con_permiso_se_ofrecen_los_horarios_de_las_dos_rutas(): void
+    {
+        $f = $this->makeFixture();
+        $other = $this->makeParallelRoute($f);
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs($this->sellerWithPermission());
+
+        $page = $this->mountWizard($f)->fillForm(['schedule_id' => null]);
+
+        $this->assertEqualsCanonicalizing(
+            [$f['schedule']->id, $other->id],
+            array_keys($this->field($page, 'schedule_id')->getOptions()),
+        );
+    }
+
+    public function test_sin_permiso_la_emision_en_la_ruta_bloqueada_se_rechaza(): void
+    {
+        $f = $this->makeFixture();
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        try {
+            $this->invokeHandleRecordCreation($this->salePayload($f));
+            $this->fail('La emisión en una ruta sin servicio debió rechazarse.');
+        } catch (Halt) {
+            // OK: el guard frena la emisión.
+        }
+
+        $this->assertSame(0, Sale::count());
+    }
+
+    public function test_la_emision_en_la_ruta_con_servicio_el_mismo_dia_se_realiza(): void
+    {
+        $f = $this->makeFixture();
+        $return = $this->makeReturnRoute($f);
+        $this->markNoServiceForRoutes([$f['schedule']->route_id]);
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $ticket = $this->invokeHandleRecordCreation(array_merge($this->salePayload($f), [
+            'origin_location_id' => $f['destination']->id,
+            'destination_location_id' => $f['origin']->id,
+            'trip_id' => $return['trip']->id,
+        ]));
+
+        $this->assertSame($return['trip']->id, $ticket->trip_id);
+        $this->assertSame(1, Sale::count());
+    }
+
     // ====================== Helpers ======================
+
+    /**
+     * @param  list<int>  $routeIds
+     */
+    private function markNoServiceForRoutes(array $routeIds): void
+    {
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => self::NO_SERVICE_DATE, 'has_service' => false, 'reason' => 'Paro', 'route_ids' => $routeIds],
+        ]));
+    }
+
+    private function field(Testable $page, string $name): \Filament\Forms\Components\Field
+    {
+        return collect($page->instance()->form->getFlatFields(withHidden: true))
+            ->first(fn ($field) => $field->getName() === $name);
+    }
+
+    /**
+     * Ruta de vuelta (Salta S a Orán S) en el mismo colectivo, con su viaje
+     * en la fecha del fixture.
+     *
+     * @return array{schedule: Schedule, trip: Trip}
+     */
+    private function makeReturnRoute(array $f): array
+    {
+        $route = Route::create(['name' => 'Salta - Orán S', 'bus_id' => $f['bus']->id, 'is_active' => true]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['destination']->id, 'stop_order' => 1]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['origin']->id, 'stop_order' => 2]);
+
+        $schedule = Schedule::create([
+            'route_id' => $route->id,
+            'name' => 'Tarde S',
+            'departure_time' => '16:00',
+            'arrival_time' => '20:00',
+            'is_active' => true,
+        ]);
+
+        $trip = Trip::findOrCreateForBooking($schedule->id, self::NO_SERVICE_DATE, $f['destination']->id, $f['origin']->id)['trip'];
+        $this->assertNotNull($trip);
+
+        return ['schedule' => $schedule, 'trip' => $trip];
+    }
+
+    /**
+     * Otra ruta que hace el mismo recorrido que la del fixture (Orán S a
+     * Salta S); devuelve su horario.
+     */
+    private function makeParallelRoute(array $f): Schedule
+    {
+        $route = Route::create(['name' => 'Orán - Salta S (noche)', 'bus_id' => $f['bus']->id, 'is_active' => true]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['origin']->id, 'stop_order' => 1]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $f['destination']->id, 'stop_order' => 2]);
+
+        return Schedule::create([
+            'route_id' => $route->id,
+            'name' => 'Noche S',
+            'departure_time' => '22:00',
+            'arrival_time' => '23:59',
+            'is_active' => true,
+        ]);
+    }
 
     private function markNoService(): void
     {

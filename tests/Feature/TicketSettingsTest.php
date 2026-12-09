@@ -199,7 +199,7 @@ class TicketSettingsTest extends TestCase
             ->assertSee('Días de servicio')
             ->assertSet('data.service_weekdays', ['1', '2', '3', '4', '5', '6'])
             ->assertSet('data.service_exceptions', fn (array $items): bool => array_values($items) === [
-                ['date' => '2026-09-13', 'has_service' => '1', 'reason' => null],
+                ['date' => '2026-09-13', 'has_service' => '1', 'reason' => null, 'route_ids' => []],
             ]);
     }
 
@@ -226,6 +226,67 @@ class TicketSettingsTest extends TestCase
         $this->assertSame([1, 2, 3, 4, 5, 6], Setting::serviceWeekdays());
     }
 
+    public function test_guardar_una_excepcion_para_una_sola_ruta(): void
+    {
+        Carbon::setTestNow('2026-09-01');
+        $this->actingAs($this->admin);
+        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
+        $ida = Route::create(['name' => 'Orán - Salta', 'bus_id' => $bus->id, 'is_active' => true]);
+        $vuelta = Route::create(['name' => 'Salta - Orán', 'bus_id' => $bus->id, 'is_active' => true]);
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Todas las rutas')
+            ->set('data.service_exceptions', [
+                'a' => ['date' => '2026-12-24', 'has_service' => '0', 'reason' => 'Mantenimiento', 'route_ids' => [(string) $ida->id]],
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        Setting::flushCache();
+
+        $this->assertSame([$ida->id], Setting::serviceExceptions()[0]['route_ids']);
+        $this->assertFalse(ServiceDays::hasService('2026-12-24', $ida->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-24', $vuelta->id));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSet('data.service_exceptions', fn (array $items): bool => array_values($items)[0]['route_ids'] === [(string) $ida->id]);
+    }
+
+    public function test_las_rutas_inactivas_se_ofrecen_marcadas(): void
+    {
+        $this->actingAs($this->admin);
+        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
+        Route::create(['name' => 'Ruta vieja', 'bus_id' => $bus->id, 'is_active' => false]);
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => today()->addMonth()->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => []],
+            ])
+            ->assertSee('Ruta vieja (inactiva)');
+    }
+
+    public function test_una_ruta_eliminada_se_quita_de_la_excepcion(): void
+    {
+        Carbon::setTestNow('2026-09-01');
+        $this->actingAs($this->admin);
+        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
+        $ida = Route::create(['name' => 'Orán - Salta', 'bus_id' => $bus->id, 'is_active' => true]);
+        $borrada = Route::create(['name' => 'Borrada', 'bus_id' => $bus->id, 'is_active' => true]);
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id, $borrada->id]],
+        ]));
+        $borrada->delete();
+
+        Livewire::test(TicketSettings::class)
+            ->assertSet('data.service_exceptions', fn (array $items): bool => array_values($items)[0]['route_ids'] === [(string) $ida->id])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        Setting::flushCache();
+
+        $this->assertSame([$ida->id], Setting::serviceExceptions()[0]['route_ids']);
+    }
+
     public function test_guardar_los_dias_de_la_semana(): void
     {
         $this->actingAs($this->admin);
@@ -250,6 +311,25 @@ class TicketSettingsTest extends TestCase
             ->set('data.service_exceptions', [
                 'a' => ['date' => $date, 'has_service' => '0', 'reason' => null],
                 'b' => ['date' => $date, 'has_service' => '1', 'reason' => null],
+            ])
+            ->call('save')
+            ->assertHasFormErrors(['service_exceptions.a.date' => 'Hay más de una excepción para la misma fecha.']);
+
+        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_EXCEPTIONS]);
+    }
+
+    public function test_una_fecha_repetida_con_rutas_distintas_tambien_se_rechaza(): void
+    {
+        $this->actingAs($this->admin);
+        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
+        $ida = Route::create(['name' => 'Orán - Salta', 'bus_id' => $bus->id, 'is_active' => true]);
+        $vuelta = Route::create(['name' => 'Salta - Orán', 'bus_id' => $bus->id, 'is_active' => true]);
+        $date = today()->addMonth()->format('Y-m-d');
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => $date, 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
+                'b' => ['date' => $date, 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $vuelta->id]],
             ])
             ->call('save')
             ->assertHasFormErrors(['service_exceptions.a.date' => 'Hay más de una excepción para la misma fecha.']);
@@ -1770,7 +1850,7 @@ class TicketSettingsTest extends TestCase
 
         Livewire::test(TicketSettings::class)
             ->assertSet('data.service_exceptions', fn (array $items): bool => array_values($items) === [
-                ['date' => '2026-12-25', 'has_service' => '0', 'reason' => 'Navidad'],
+                ['date' => '2026-12-25', 'has_service' => '0', 'reason' => 'Navidad', 'route_ids' => []],
             ])
             ->set('data.venta_limite_horas', 6)
             ->call('save')
@@ -1785,7 +1865,7 @@ class TicketSettingsTest extends TestCase
         Setting::flushCache();
 
         $this->assertSame([
-            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad'],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad', 'route_ids' => []],
         ], Setting::serviceExceptions());
     }
 
@@ -2098,7 +2178,7 @@ class TicketSettingsTest extends TestCase
         $this->assertSame(8, Setting::getInt(Setting::VENTA_LIMITE_HORAS));
         $this->assertSame([1, 2, 3, 4, 5], Setting::serviceWeekdays());
         $this->assertSame([
-            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad'],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad', 'route_ids' => []],
         ], Setting::serviceExceptions());
     }
 
@@ -2150,7 +2230,7 @@ class TicketSettingsTest extends TestCase
         Setting::flushCache();
 
         $this->assertSame([
-            ['date' => '2026-09-13', 'has_service' => true, 'reason' => null],
+            ['date' => '2026-09-13', 'has_service' => true, 'reason' => null, 'route_ids' => []],
         ], Setting::serviceExceptions());
     }
 

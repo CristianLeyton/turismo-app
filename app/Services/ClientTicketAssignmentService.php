@@ -63,22 +63,28 @@ class ClientTicketAssignmentService
             throw ValidationException::withMessages(['date' => 'La fecha tiene que ser hoy o posterior.']);
         }
 
-        // Días de servicio: el panel de clientes nunca aplica el permiso
-        // `tickets.vender_dia_sin_servicio`, aunque haya un usuario del panel
-        // de administración logueado en el mismo navegador.
-        $serviceDayReason = ServiceDays::blockReason($date, allowBypass: false);
+        if (blank($data['schedule_id'] ?? null)) {
+            throw ValidationException::withMessages(['schedule_id' => 'Elegí un horario.']);
+        }
+
+        $schedule = Schedule::query()->find((int) $data['schedule_id']);
+
+        // Días de servicio, en la ruta del horario elegido: el panel de
+        // clientes nunca aplica el permiso `tickets.vender_dia_sin_servicio`,
+        // aunque haya un usuario del panel de administración logueado en el
+        // mismo navegador.
+        $serviceDayReason = ServiceDays::blockReason(
+            $date,
+            allowBypass: false,
+            routeIds: $schedule !== null ? [(int) $schedule->route_id] : null,
+        );
 
         if ($serviceDayReason !== null) {
             throw ValidationException::withMessages(['date' => $serviceDayReason]);
         }
 
-        if (blank($data['schedule_id'] ?? null)) {
-            throw ValidationException::withMessages(['schedule_id' => 'Elegí un horario.']);
-        }
-
         // Anticipación mínima (Parámetros > Clientes): sólo aplica al panel de
         // clientes, no a la reprogramación del administrador.
-        $schedule = Schedule::query()->find((int) $data['schedule_id']);
 
         if ($schedule === null || ! ClientAdvanceNotice::allows($schedule, $date)) {
             throw ValidationException::withMessages(['schedule_id' => ClientAdvanceNotice::message()]);

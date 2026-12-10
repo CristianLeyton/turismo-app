@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Fecha con servicio
-Una fecha SHALL tener servicio para una ruta cuando su día de la semana tiene servicio en esa ruta, salvo que exista una excepción para esa fecha que aplique a esa ruta, que manda sobre el día de la semana. Los días de una ruta son los que tiene configurados o, si nunca se configuraron, los días por defecto. Una excepción sin rutas elegidas aplica a todas las rutas; con rutas elegidas, solo a esas. Una excepción "con servicio" habilita la fecha y una "sin servicio" la bloquea. Sin ninguna ruta que evaluar, rigen los días por defecto.
+Una fecha SHALL tener servicio para una ruta cuando la ruta tiene servicio ese día de la semana, salvo que una excepción de esa fecha la alcance: la excepción manda. Los días de una ruta son los configurados o, si nunca se configuraron, los días por defecto. Una excepción sin rutas elegidas alcanza a todas; con rutas, solo a esas. "Con servicio" habilita la fecha y "sin servicio" la bloquea. Sin ninguna ruta que evaluar, rigen los días por defecto.
 
 #### Scenario: Día de la semana con servicio
 - **WHEN** los días por defecto incluyen el lunes, ninguna ruta tiene días configurados y no hay excepción para el lunes 16/11/2026

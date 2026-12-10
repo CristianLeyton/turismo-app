@@ -815,11 +815,18 @@ class TicketSettings extends Page
                                 ->displayFormat('d/m/Y')
                                 ->minDate(fn (): string => today()->format('Y-m-d'))
                                 ->required()
-                                ->distinct()
                                 ->live()
+                                // Una fecha admite varias excepciones, pero una para todas
+                                // las rutas no puede convivir con otras: no se vería cuál manda.
+                                ->rule(static fn (Get $get): Closure => static function (string $attribute, mixed $value, Closure $fail) use ($get): void {
+                                    $sameDate = self::exceptionsOnSameDate($attribute, $get('data.service_exceptions', isAbsolute: true) ?? []);
+
+                                    if (count($sameDate) > 1 && collect($sameDate)->contains(fn (array $exception): bool => blank($exception['route_ids'] ?? null))) {
+                                        $fail('Una excepción para todas las rutas tiene que ser la única de su fecha. Elegí las rutas.');
+                                    }
+                                })
                                 ->validationMessages([
                                     'required' => 'Ingresá la fecha.',
-                                    'distinct' => 'Hay más de una excepción para la misma fecha.',
                                     'after_or_equal' => 'La fecha no puede ser anterior a hoy.',
                                 ]),
 
@@ -847,6 +854,14 @@ class TicketSettings extends Page
                                 ->placeholder('Todas las rutas')
                                 ->live()
                                 ->helperText(fn (Get $get): ?string => self::allRoutesWarning($get('has_service'), $get('route_ids')))
+                                // A cada ruta la alcanza como máximo una excepción por fecha.
+                                ->rule(static fn (Get $get): Closure => static function (string $attribute, mixed $value, Closure $fail) use ($get): void {
+                                    $message = self::repeatedRoutesMessage($attribute, $value, $get('data.service_exceptions', isAbsolute: true) ?? []);
+
+                                    if ($message !== null) {
+                                        $fail($message);
+                                    }
+                                })
                                 ->validationMessages([
                                     'in' => 'Elegí rutas de la lista.',
                                 ]),
@@ -861,6 +876,64 @@ class TicketSettings extends Page
                         ]),
                 ]),
         ];
+    }
+
+    /**
+     * Excepciones del formulario con la misma fecha que la del campo validado
+     * (`data.service_exceptions.{clave}.campo`), incluida ella. Sin fecha,
+     * ninguna.
+     *
+     * @param  array<string, mixed>  $exceptions
+     * @return array<string, array<string, mixed>>
+     */
+    protected static function exceptionsOnSameDate(string $attribute, array $exceptions): array
+    {
+        $key = explode('.', $attribute)[2] ?? null;
+        $date = $exceptions[$key]['date'] ?? null;
+
+        if (blank($date)) {
+            return [];
+        }
+
+        $day = Carbon::parse($date)->format('Y-m-d');
+
+        return array_filter($exceptions, fn (mixed $exception): bool => is_array($exception)
+            && filled($exception['date'] ?? null)
+            && Carbon::parse($exception['date'])->format('Y-m-d') === $day);
+    }
+
+    /**
+     * "Orán - Salta ya está en otra excepción del 22/12/2026." si alguna de
+     * las rutas elegidas figura en otra excepción de la misma fecha, o null.
+     *
+     * @param  array<string, mixed>  $exceptions
+     */
+    protected static function repeatedRoutesMessage(string $attribute, mixed $routeIds, array $exceptions): ?string
+    {
+        $key = explode('.', $attribute)[2] ?? null;
+        $others = self::exceptionsOnSameDate($attribute, $exceptions);
+        unset($others[$key]);
+
+        $repeated = array_values(array_intersect(
+            array_map('intval', (array) $routeIds),
+            collect($others)->flatMap(fn (array $exception): array => array_map('intval', (array) ($exception['route_ids'] ?? [])))->all(),
+        ));
+
+        if ($repeated === []) {
+            return null;
+        }
+
+        $routes = self::exceptionRouteOptions();
+        $names = collect(array_unique($repeated))
+            ->map(fn (int $routeId): string => $routes[$routeId] ?? "Ruta {$routeId}")
+            ->join(', ', ' y ');
+
+        return sprintf(
+            '%s %s en otra excepción del %s.',
+            $names,
+            count(array_unique($repeated)) > 1 ? 'ya están' : 'ya está',
+            Carbon::parse($exceptions[$key]['date'])->format('d/m/Y'),
+        );
     }
 
     /**

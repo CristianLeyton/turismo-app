@@ -324,6 +324,31 @@ class ServiceDaysSaleTest extends TestCase
         $this->assertSame([$f['schedule']->id], array_keys($this->field($page, 'schedule_id')->getOptions()));
     }
 
+    public function test_sin_permiso_el_mismo_dia_se_ofrece_el_refuerzo_y_no_la_ruta_bloqueada(): void
+    {
+        $f = $this->makeFixture();
+        $refuerzo = $this->makeParallelRoute($f);
+        // La ruta del fixture sale los jueves y el 01/10 (jueves) se bloquea;
+        // el refuerzo no tiene días y ese mismo día se habilita.
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $f['schedule']->route_id, 'weekdays' => [4]],
+            ['route_id' => $refuerzo->route_id, 'weekdays' => []],
+        ]));
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => self::NO_SERVICE_DATE, 'has_service' => false, 'reason' => 'Paro', 'route_ids' => [$f['schedule']->route_id]],
+            ['date' => self::NO_SERVICE_DATE, 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->route_id]],
+        ]));
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $page = $this->mountWizard($f)->fillForm(['schedule_id' => null]);
+        $disabledDates = $this->field($page, 'departure_date')->getDisabledDates();
+
+        $this->assertNotContains(self::NO_SERVICE_DATE, $disabledDates, 'El refuerzo sale el 01/10.');
+        $this->assertNotContains('2026-10-08', $disabledDates, 'El jueves siguiente sale la ruta del fixture.');
+        $this->assertContains('2026-10-02', $disabledDates, 'Ninguna ruta del tramo sale los viernes.');
+        $this->assertSame([$refuerzo->id], array_keys($this->field($page, 'schedule_id')->getOptions()));
+    }
+
     // ====================== Helpers ======================
 
     /**

@@ -10,22 +10,24 @@ use BackedEnum;
 use Carbon\Carbon;
 use Closure;
 use Filament\Actions\Action;
-use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Forms\Components\ToggleButtons;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\Form;
+use Filament\Schemas\Components\Icon;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Components\Tabs\Tab;
+use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
@@ -47,6 +49,31 @@ use UnitEnum;
  */
 class TicketSettings extends Page
 {
+    /** Cuántas salidas próximas se muestran debajo de cada ruta. */
+    protected const UPCOMING_DEPARTURES = 4;
+
+    /** @var array<string, string> Días ISO para los campos de días por ruta. */
+    protected const WEEKDAY_SHORT_OPTIONS = [
+        '1' => 'Lu',
+        '2' => 'Ma',
+        '3' => 'Mi',
+        '4' => 'Ju',
+        '5' => 'Vi',
+        '6' => 'Sá',
+        '7' => 'Do',
+    ];
+
+    /** @var array<int, string> Abreviaturas para el resumen de las excepciones, sin depender del locale. */
+    protected const WEEKDAY_SHORT_NAMES = [
+        1 => 'Lun',
+        2 => 'Mar',
+        3 => 'Mié',
+        4 => 'Jue',
+        5 => 'Vie',
+        6 => 'Sáb',
+        7 => 'Dom',
+    ];
+
     /**
      * Campos de cada pestaña. Alimenta el badge de errores y la notificación
      * de guardado fallido, así ambos nombran siempre las mismas pestañas.
@@ -56,7 +83,7 @@ class TicketSettings extends Page
     public const TAB_FIELDS = [
         'Venta' => ['permitir_acompanantes', 'venta_limite_horas', 'limite_pasajeros_venta', 'selectores_detallados', 'observaciones_activas', 'precio_fijo_activo', 'precio_fijo_periodos'],
         'Boleto' => ['descarga_automatica_pdf', 'whatsapp_mensaje', 'contact_lines'],
-        'Calendario' => ['service_weekdays', 'service_exceptions'],
+        'Calendario' => ['route_weekdays', 'service_exceptions'],
         'Seguridad' => ['require_password_ticket_delete', 'require_password_ticket_reschedule', 'require_password_ticket_edit'],
         'Clientes' => ['panel_clientes_activo', 'client_advance_notice_hours'],
         'Apariencia' => ['primary_color'],
@@ -155,7 +182,7 @@ class TicketSettings extends Page
                 'name' => $line['name'],
                 'phone' => $line['phone'],
             ], Setting::contactLines()),
-            'service_weekdays' => array_map('strval', Setting::serviceWeekdays()),
+            'route_weekdays' => self::routeWeekdaysFormData(),
             'service_exceptions' => array_values(array_map(fn (array $exception): array => [
                 'date' => $exception['date'],
                 'has_service' => $exception['has_service'] ? '1' : '0',
@@ -166,10 +193,10 @@ class TicketSettings extends Page
                     $exception['route_ids'],
                     array_keys(self::exceptionRouteOptions()),
                 ))),
-            ], array_filter(
-                Setting::serviceExceptions(),
-                fn (array $exception): bool => $exception['date'] >= $today,
-            ))),
+            ], collect(Setting::serviceExceptions())
+                ->filter(fn (array $exception): bool => $exception['date'] >= $today)
+                ->sortBy('date')
+                ->all())),
             'panel_clientes_activo' => Setting::panelClientesActivo(),
             'client_advance_notice_hours' => Setting::clientAdvanceNoticeHours(),
             'selectores_detallados' => Setting::selectoresDetallados(),
@@ -651,35 +678,45 @@ class TicketSettings extends Page
     protected function calendarComponents(): array
     {
         return [
-            Section::make('Días de servicio')
-                ->description('En fechas sin servicio no se vende ni se crean viajes. Los boletos ya vendidos no cambian.')
+            Section::make('Días con servicio de cada ruta')
+                ->description('En días sin servicio no se vende ni se crean viajes, y los boletos ya vendidos no cambian.')
+                ->afterHeader([
+                    Icon::make(Heroicon::OutlinedInformationCircle)
+                        ->color('primary')
+                        ->tooltip('Quien tenga el permiso «Vender en días sin servicio» puede operar igual. El panel de clientes nunca permite elegir esas fechas.'),
+                ])
+                ->columnSpanFull()
+                // Dos rutas por fila en escritorio: cada refuerzo queda al lado de su ruta.
+                ->columns(['default' => 1, 'lg' => 2])
+                ->schema(self::routeWeekdaysFields()),
+
+            Section::make('Excepciones por fecha')
+                ->description('Mandan sobre los días de cada ruta y, sin rutas elegidas, aplican a todas.')
+                ->afterHeader([
+                    Icon::make(Heroicon::OutlinedInformationCircle)
+                        ->color('primary')
+                        ->tooltip('Ej.: «Con servicio» para el día que sale un refuerzo, «Sin servicio» para un feriado.'),
+                ])
                 ->columnSpanFull()
                 ->schema([
-                    CheckboxList::make('service_weekdays')
-                        ->label('Días de la semana con servicio')
-                        ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Quien tenga el permiso «Vender en días sin servicio» puede operar igual. El panel de clientes nunca permite elegir esas fechas.')
-                        ->options([
-                            '1' => 'Lunes',
-                            '2' => 'Martes',
-                            '3' => 'Miércoles',
-                            '4' => 'Jueves',
-                            '5' => 'Viernes',
-                            '6' => 'Sábado',
-                            '7' => 'Domingo',
-                        ])
-                        ->columns(4)
-                        ->required()
-                        ->validationMessages([
-                            'required' => 'Elegí al menos un día con servicio.',
-                        ]),
-
                     Repeater::make('service_exceptions')
                         ->label('Excepciones por fecha')
-                        ->helperText('Una excepción manda sobre el día de la semana. Sin rutas elegidas, aplica a todas.')
-                        ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Ej.: «Con servicio» para un domingo especial, «Sin servicio» para un feriado.')
+                        ->hiddenLabel()
                         ->addActionLabel('Agregar excepción')
                         ->defaultItems(0)
                         ->reorderable(false)
+                        ->collapsible()
+                        // Las guardadas se pliegan para recorrer la lista por su
+                        // resumen; las nuevas quedan abiertas para completarlas.
+                        ->collapsed(fn (Schema $item): bool => filled($item->getStateSnapshot()['date'] ?? null))
+                        ->itemLabel(fn (array $state): string => self::exceptionSummary($state))
+                        // En el celular el resumen cortado no mostraba el tipo ni las rutas.
+                        ->truncateItemLabel(false)
+                        ->deleteAction(fn (Action $action): Action => $action
+                            ->requiresConfirmation()
+                            ->modalHeading('Borrar excepción')
+                            ->modalDescription('Se quita de la lista. No se aplica hasta que guardes los cambios.')
+                            ->modalSubmitActionLabel('Borrar'))
                         ->columns(4)
                         ->schema([
                             DatePicker::make('date')
@@ -688,23 +725,26 @@ class TicketSettings extends Page
                                 ->minDate(fn (): string => today()->format('Y-m-d'))
                                 ->required()
                                 ->distinct()
+                                ->live()
                                 ->validationMessages([
                                     'required' => 'Ingresá la fecha.',
                                     'distinct' => 'Hay más de una excepción para la misma fecha.',
                                     'after_or_equal' => 'La fecha no puede ser anterior a hoy.',
                                 ]),
 
+                            // Sin valor elegido: "Sin servicio" para todas las rutas
+                            // por descuido bloqueaba toda la venta del día.
                             Select::make('has_service')
-                                ->label('Tipo')
+                                ->label('¿Hay servicio?')
                                 ->options([
                                     '1' => 'Con servicio',
                                     '0' => 'Sin servicio',
                                 ])
-                                ->default('0')
-                                ->selectablePlaceholder(false)
+                                ->placeholder('Elegí')
                                 ->required()
+                                ->live()
                                 ->validationMessages([
-                                    'required' => 'Elegí el tipo.',
+                                    'required' => 'Elegí si hay servicio.',
                                 ]),
 
                             // Bloquear o habilitar un solo sentido (por ejemplo, la
@@ -714,14 +754,15 @@ class TicketSettings extends Page
                                 ->multiple()
                                 ->options(fn (): array => self::exceptionRouteOptions())
                                 ->placeholder('Todas las rutas')
-                                ->hintIcon(Heroicon::OutlinedInformationCircle, tooltip: 'Ej.: «Sin servicio» solo para la ruta de ida, para seguir vendiendo la vuelta ese día.')
+                                ->live()
+                                ->helperText(fn (Get $get): ?string => self::allRoutesWarning($get('has_service'), $get('route_ids')))
                                 ->validationMessages([
                                     'in' => 'Elegí rutas de la lista.',
                                 ]),
 
                             TextInput::make('reason')
                                 ->label('Motivo')
-                                ->placeholder('Opcional, por ejemplo "Navidad"')
+                                ->placeholder('Ej.: Navidad')
                                 ->maxLength(100)
                                 ->validationMessages([
                                     'max' => 'El motivo no puede tener más de :max caracteres.',
@@ -732,20 +773,189 @@ class TicketSettings extends Page
     }
 
     /**
-     * Rutas que se pueden elegir en una excepción: las no eliminadas, por
-     * nombre, con las inactivas marcadas.
+     * Aviso cuando una excepción no tiene rutas elegidas: alcanza a todas,
+     * incluidas las que no tienen días (como un refuerzo).
+     */
+    protected static function allRoutesWarning(mixed $hasService, mixed $routeIds): ?string
+    {
+        if (filled($routeIds)) {
+            return null;
+        }
+
+        return match ((string) $hasService) {
+            '0' => 'Se bloquean todas las rutas ese día.',
+            '1' => 'Se habilitan todas las rutas ese día, también las que no tienen días.',
+            default => null,
+        };
+    }
+
+    /**
+     * Qué fechas sale la ruta según lo que está en pantalla, sin guardar.
+     * Con días: las próximas salidas, ya con las excepciones aplicadas. Sin
+     * días: las fechas que habilita una excepción, o que no sale nunca.
+     *
+     * @param  array<array-key, mixed>  $exceptions
+     */
+    protected static function routeServiceHelper(int $routeId, mixed $weekdays, array $exceptions): string
+    {
+        $today = today()->format('Y-m-d');
+        $exceptionsByDate = self::routeExceptionsByDate($routeId, $exceptions);
+
+        if (blank($weekdays)) {
+            $dates = collect($exceptionsByDate)
+                ->filter(fn (bool $hasService, string $date): bool => $hasService && $date >= $today)
+                ->keys()
+                ->sort()
+                ->map(fn (string $date): string => Carbon::parse($date)->format('d/m'))
+                ->values();
+
+            return $dates->isEmpty()
+                ? 'Sin días ni excepciones con servicio: no sale.'
+                : 'Sale solo por excepción: '.$dates->join(', ', ' y ').'.';
+        }
+
+        $weekdays = array_map('intval', (array) $weekdays);
+        $upcoming = [];
+
+        // Un año alcanza para encontrar las próximas salidas de cualquier combinación de días.
+        for ($date = today(); count($upcoming) < self::UPCOMING_DEPARTURES && $date->lte(today()->addYear()); $date = $date->addDay()) {
+            $hasService = $exceptionsByDate[$date->format('Y-m-d')] ?? in_array($date->dayOfWeekIso, $weekdays, true);
+
+            if ($hasService) {
+                $upcoming[] = self::WEEKDAY_SHORT_NAMES[$date->dayOfWeekIso].' '.$date->format('d/m');
+            }
+        }
+
+        return $upcoming === []
+            ? 'Las excepciones bloquean todas sus salidas del próximo año.'
+            : 'Próximas salidas: '.collect($upcoming)->join(', ', ' y ').'.';
+    }
+
+    /**
+     * Excepciones completas que alcanzan a la ruta, por fecha: true si
+     * habilitan el día y false si lo bloquean.
+     *
+     * @param  array<array-key, mixed>  $exceptions
+     * @return array<string, bool>
+     */
+    protected static function routeExceptionsByDate(int $routeId, array $exceptions): array
+    {
+        return collect($exceptions)
+            ->filter(fn (mixed $exception): bool => is_array($exception)
+                && filled($exception['date'] ?? null)
+                && in_array((string) ($exception['has_service'] ?? ''), ['0', '1'], true)
+                && (blank($exception['route_ids'] ?? null) || in_array((string) $routeId, array_map('strval', (array) $exception['route_ids']), true)))
+            ->mapWithKeys(fn (array $exception): array => [(string) $exception['date'] => (string) $exception['has_service'] === '1'])
+            ->all();
+    }
+
+    /**
+     * Rutas que se pueden elegir en una excepción y que se listan en los días
+     * por ruta: las no eliminadas, por nombre, con las inactivas marcadas. Se
+     * consulta una vez por pedido: los resúmenes de cada excepción la usan.
      *
      * @return array<int, string>
      */
     protected static function exceptionRouteOptions(): array
     {
-        return Route::query()
+        return once(fn (): array => Route::query()
             ->orderBy('name')
             ->get(['id', 'name', 'is_active'])
             ->mapWithKeys(fn (Route $route): array => [
                 $route->id => $route->is_active ? $route->name : "{$route->name} (inactiva)",
             ])
-            ->all();
+            ->all());
+    }
+
+    /**
+     * Un campo de días por ruta, para todas las rutas listadas. La clave
+     * lleva un prefijo para que el estado no se confunda con una lista.
+     *
+     * @return array<Component>
+     */
+    protected static function routeWeekdaysFields(): array
+    {
+        $routes = self::exceptionRouteOptions();
+
+        if ($routes === []) {
+            return [
+                Text::make('Todavía no hay rutas.')
+                    ->columnSpanFull(),
+            ];
+        }
+
+        $fields = [];
+
+        foreach ($routes as $routeId => $label) {
+            // Botones cortos en una fila: con casillas, en el celular cada
+            // ruta ocupaba siete renglones.
+            $fields[] = ToggleButtons::make(self::routeWeekdaysKey($routeId))
+                ->label($label)
+                ->options(self::WEEKDAY_SHORT_OPTIONS)
+                ->multiple()
+                ->grouped()
+                // Botones de igual ancho que entran en una fila en el celular.
+                ->extraAttributes(['class' => 'w-full max-w-sm [&_.fi-btn]:flex-1 [&_.fi-btn]:px-0'])
+                ->live()
+                ->helperText(fn (Get $get, mixed $state): string => self::routeServiceHelper($routeId, $state, $get('data.service_exceptions', isAbsolute: true) ?? []));
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Días de cada ruta listada para el formulario: los guardados o, si la
+     * ruta nunca se configuró, los días por defecto.
+     *
+     * @return array<string, list<string>>
+     */
+    protected static function routeWeekdaysFormData(): array
+    {
+        $saved = Setting::routeWeekdays();
+        $defaults = Setting::serviceWeekdays();
+        $data = [];
+
+        foreach (array_keys(self::exceptionRouteOptions()) as $routeId) {
+            $data[self::routeWeekdaysKey($routeId, prefixed: false)] = array_map('strval', $saved[$routeId] ?? $defaults);
+        }
+
+        return $data;
+    }
+
+    protected static function routeWeekdaysKey(int $routeId, bool $prefixed = true): string
+    {
+        return ($prefixed ? 'route_weekdays.' : '')."route_{$routeId}";
+    }
+
+    /**
+     * "Lun 21/12/2026 · Con servicio · Salta - Oran y Oran - Salta (Refuerzo) · Fiestas":
+     * el tipo y el motivo se omiten mientras estén vacíos.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    protected static function exceptionSummary(array $state): string
+    {
+        if (blank($state['date'] ?? null)) {
+            return 'Nueva excepción';
+        }
+
+        $date = Carbon::parse($state['date']);
+        $routes = self::exceptionRouteOptions();
+        $routeNames = collect($state['route_ids'] ?? [])
+            ->map(fn (mixed $routeId): ?string => $routes[(int) $routeId] ?? null)
+            ->filter()
+            ->join(', ', ' y ');
+
+        return collect([
+            self::WEEKDAY_SHORT_NAMES[$date->dayOfWeekIso].' '.$date->format('d/m/Y'),
+            match ((string) ($state['has_service'] ?? '')) {
+                '1' => 'Con servicio',
+                '0' => 'Sin servicio',
+                default => null,
+            },
+            $routeNames !== '' ? $routeNames : 'Todas las rutas',
+            filled($state['reason'] ?? null) ? trim((string) $state['reason']) : null,
+        ])->filter()->implode(' · ');
     }
 
     /**
@@ -1022,10 +1232,21 @@ class TicketSettings extends Page
 
         // Sin el permiso, la pestaña está oculta: el calendario queda como
         // estaba aunque el pedido lo traiga.
-        if ($canManageCalendar && array_key_exists('service_weekdays', $data)) {
-            $weekdays = array_values(array_unique(array_map('intval', $data['service_weekdays'] ?? [])));
-            sort($weekdays);
-            Setting::set(Setting::SERVICE_WEEKDAYS, json_encode($weekdays));
+        // Se guardan los días de todas las rutas listadas: las eliminadas no
+        // se listan y desaparecen. Los días por defecto no se tocan.
+        if ($canManageCalendar && array_key_exists('route_weekdays', $data)) {
+            $routeWeekdays = [];
+
+            foreach (array_keys(self::exceptionRouteOptions()) as $routeId) {
+                $routeWeekdays[] = [
+                    'route_id' => $routeId,
+                    'weekdays' => Setting::normalizeWeekdays(
+                        $data['route_weekdays'][self::routeWeekdaysKey($routeId, prefixed: false)] ?? [],
+                    ),
+                ];
+            }
+
+            Setting::set(Setting::ROUTE_WEEKDAYS, json_encode($routeWeekdays));
         }
 
         if ($canManageCalendar && array_key_exists('service_exceptions', $data)) {

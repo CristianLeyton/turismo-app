@@ -10,9 +10,10 @@ use Carbon\CarbonInterface;
 /**
  * Días de servicio (configuración en Configuración > Parametros).
  *
- * Una fecha tiene servicio en una ruta si su día de la semana está
- * configurado con servicio, salvo que exista una excepción para esa fecha
- * que aplique a la ruta, que manda. Una excepción sin rutas aplica a todas;
+ * Una fecha tiene servicio en una ruta si su día de la semana tiene servicio
+ * en esa ruta (sus días configurados o, si nunca se configuraron, los días
+ * por defecto), salvo que exista una excepción para esa fecha que aplique a
+ * la ruta, que manda. Sin ruta rigen los días por defecto. Una excepción sin rutas aplica a todas;
  * con rutas, solo a esas. Un tramo (origen a destino) tiene servicio si al
  * menos una de las rutas que lo recorren lo tiene.
  *
@@ -36,7 +37,7 @@ class ServiceDays
     {
         $date = self::toDate($date);
 
-        return self::evaluate($date, self::exceptionFor($date), Setting::serviceWeekdays(), $routeId);
+        return self::evaluate($date, self::exceptionFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeId);
     }
 
     /**
@@ -49,7 +50,7 @@ class ServiceDays
     {
         $date = self::toDate($date);
 
-        return self::evaluateAny($date, self::exceptionFor($date), Setting::serviceWeekdays(), $routeIds);
+        return self::evaluateAny($date, self::exceptionFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeIds);
     }
 
     /**
@@ -109,13 +110,14 @@ class ServiceDays
     public static function disabledDatesBetween(CarbonInterface $from, CarbonInterface $to, ?array $routeIds = null): array
     {
         $weekdays = Setting::serviceWeekdays();
+        $routeWeekdays = Setting::routeWeekdays();
         $exceptions = self::exceptionsByDate();
         $disabled = [];
 
         for ($day = $from->copy()->startOfDay(); $day->lte($to); $day->addDay()) {
             $key = $day->format('Y-m-d');
 
-            if (! self::evaluateAny($day, $exceptions[$key] ?? null, $weekdays, $routeIds)) {
+            if (! self::evaluateAny($day, $exceptions[$key] ?? null, $weekdays, $routeWeekdays, $routeIds)) {
                 $disabled[] = $key;
             }
         }
@@ -231,9 +233,10 @@ class ServiceDays
      * días de la semana ya leídos.
      *
      * @param  array{has_service: bool, route_ids: list<int>}|null  $exception
-     * @param  list<int>  $weekdays
+     * @param  list<int>  $defaultWeekdays
+     * @param  array<int, list<int>>  $routeWeekdays
      */
-    private static function evaluate(CarbonInterface $date, ?array $exception, array $weekdays, ?int $routeId): bool
+    private static function evaluate(CarbonInterface $date, ?array $exception, array $defaultWeekdays, array $routeWeekdays, ?int $routeId): bool
     {
         $applies = $exception !== null && (
             $exception['route_ids'] === []
@@ -242,24 +245,40 @@ class ServiceDays
 
         return $applies
             ? $exception['has_service']
-            : in_array($date->dayOfWeekIso, $weekdays, true);
+            : in_array($date->dayOfWeekIso, self::weekdaysFor($routeId, $defaultWeekdays, $routeWeekdays), true);
+    }
+
+    /**
+     * Días de la semana con servicio de la ruta: los configurados (aunque no
+     * tenga ninguno) o, si nunca se configuraron, los días por defecto.
+     *
+     * @param  list<int>  $defaultWeekdays
+     * @param  array<int, list<int>>  $routeWeekdays
+     * @return list<int>
+     */
+    private static function weekdaysFor(?int $routeId, array $defaultWeekdays, array $routeWeekdays): array
+    {
+        return $routeId !== null && array_key_exists($routeId, $routeWeekdays)
+            ? $routeWeekdays[$routeId]
+            : $defaultWeekdays;
     }
 
     /**
      * Servicio de una fecha en al menos una de las rutas.
      *
      * @param  array{has_service: bool, route_ids: list<int>}|null  $exception
-     * @param  list<int>  $weekdays
+     * @param  list<int>  $defaultWeekdays
+     * @param  array<int, list<int>>  $routeWeekdays
      * @param  list<int>|null  $routeIds
      */
-    private static function evaluateAny(CarbonInterface $date, ?array $exception, array $weekdays, ?array $routeIds): bool
+    private static function evaluateAny(CarbonInterface $date, ?array $exception, array $defaultWeekdays, array $routeWeekdays, ?array $routeIds): bool
     {
         if (blank($routeIds)) {
-            return self::evaluate($date, $exception, $weekdays, null);
+            return self::evaluate($date, $exception, $defaultWeekdays, $routeWeekdays, null);
         }
 
         foreach ($routeIds as $routeId) {
-            if (self::evaluate($date, $exception, $weekdays, (int) $routeId)) {
+            if (self::evaluate($date, $exception, $defaultWeekdays, $routeWeekdays, (int) $routeId)) {
                 return true;
             }
         }

@@ -67,12 +67,22 @@ class Setting extends Model
     public const WHATSAPP_MENSAJE_DEFAULT = 'Podés acceder a tu(s) boleto(s) desde aquí: {link}';
 
     /**
-     * Días de la semana con servicio (JSON con enteros ISO 1 = lunes … 7 = domingo).
+     * Días de la semana por defecto (JSON con enteros ISO 1 = lunes … 7 =
+     * domingo): los usan las rutas sin días configurados. Ya no se editan
+     * desde Parámetros; quedan los últimos guardados como días generales.
      */
     public const SERVICE_WEEKDAYS = 'service_days.weekdays';
 
     /** @var list<int> */
     public const SERVICE_WEEKDAYS_DEFAULT = [1, 2, 3, 4, 5, 6];
+
+    /**
+     * Días de la semana con servicio de cada ruta (JSON con una lista de
+     * {route_id: int, weekdays: list<int>}). Una ruta que no figura usa los
+     * días por defecto; una con `weekdays` vacío solo sale en las fechas que
+     * habilita una excepción.
+     */
+    public const ROUTE_WEEKDAYS = 'service_days.route_weekdays';
 
     /**
      * Excepciones por fecha a los días de servicio (JSON con una lista de
@@ -469,7 +479,8 @@ class Setting extends Model
     }
 
     /**
-     * Días de la semana con servicio (ISO 1-7). Sin configuración guardada,
+     * Días de la semana por defecto (ISO 1-7): los de las rutas sin días
+     * configurados y los de una ruta nueva. Sin configuración guardada,
      * lunes a sábado.
      *
      * @return list<int>
@@ -482,13 +493,53 @@ class Setting extends Model
             return self::SERVICE_WEEKDAYS_DEFAULT;
         }
 
-        $weekdays = array_values(array_unique(array_filter(
-            array_map('intval', $decoded),
+        return self::normalizeWeekdays($decoded);
+    }
+
+    /**
+     * Días de la semana configurados por ruta, indexados por id de ruta. Las
+     * rutas que no figuran usan los días por defecto.
+     *
+     * @return array<int, list<int>>
+     */
+    public static function routeWeekdays(): array
+    {
+        $decoded = self::decodeJson(self::ROUTE_WEEKDAYS) ?? [];
+        $routeWeekdays = [];
+
+        foreach ($decoded as $entry) {
+            $routeId = is_array($entry) && is_numeric($entry['route_id'] ?? null) ? (int) $entry['route_id'] : 0;
+
+            if ($routeId <= 0 || ! is_array($entry['weekdays'] ?? null)) {
+                continue;
+            }
+
+            $routeWeekdays[$routeId] = self::normalizeWeekdays($entry['weekdays']);
+        }
+
+        ksort($routeWeekdays);
+
+        return $routeWeekdays;
+    }
+
+    /**
+     * Días ISO válidos (1 a 7), sin repetir y ordenados.
+     *
+     * @return list<int>
+     */
+    public static function normalizeWeekdays(mixed $weekdays): array
+    {
+        if (! is_array($weekdays)) {
+            return [];
+        }
+
+        $days = array_values(array_unique(array_filter(
+            array_map(fn (mixed $day): int => is_numeric($day) ? (int) $day : 0, $weekdays),
             fn (int $day): bool => $day >= 1 && $day <= 7,
         )));
-        sort($weekdays);
+        sort($days);
 
-        return $weekdays;
+        return $days;
     }
 
     /**

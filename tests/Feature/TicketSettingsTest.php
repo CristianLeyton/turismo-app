@@ -195,10 +195,11 @@ class TicketSettingsTest extends TestCase
     {
         Carbon::setTestNow('2026-09-01');
         $this->actingAs($this->admin);
+        $ruta = $this->makeCalendarRoute('Orán - Salta');
 
         Livewire::test(TicketSettings::class)
-            ->assertSee('Días de servicio')
-            ->assertSet('data.service_weekdays', ['1', '2', '3', '4', '5', '6'])
+            ->assertSee('Días con servicio de cada ruta')
+            ->assertSet('data.route_weekdays', ["route_{$ruta->id}" => ['1', '2', '3', '4', '5', '6']])
             ->assertSet('data.service_exceptions', fn (array $items): bool => array_values($items) === [
                 ['date' => '2026-09-13', 'has_service' => '1', 'reason' => null, 'route_ids' => []],
             ]);
@@ -288,18 +289,286 @@ class TicketSettingsTest extends TestCase
         $this->assertSame([$ida->id], Setting::serviceExceptions()[0]['route_ids']);
     }
 
-    public function test_guardar_los_dias_de_la_semana(): void
+    public function test_guardar_los_dias_de_una_ruta(): void
     {
         $this->actingAs($this->admin);
+        $ida = $this->makeCalendarRoute('Orán - Salta');
+        $vuelta = $this->makeCalendarRoute('Salta - Orán');
 
         Livewire::test(TicketSettings::class)
-            ->set('data.service_weekdays', ['1', '7'])
+            ->set("data.route_weekdays.route_{$ida->id}", ['5', '2'])
             ->call('save')
             ->assertHasNoFormErrors();
 
         Setting::flushCache();
 
-        $this->assertSame([1, 7], Setting::serviceWeekdays());
+        $this->assertSame([$ida->id => [2, 5], $vuelta->id => [1, 2, 3, 4, 5, 6]], Setting::routeWeekdays());
+        $this->assertFalse(ServiceDays::hasService('2026-12-23', $ida->id), 'El miércoles no es día de la ida.');
+        $this->assertTrue(ServiceDays::hasService('2026-12-23', $vuelta->id));
+        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_WEEKDAYS]);
+    }
+
+    public function test_la_pestana_lista_todas_las_rutas_sin_dias_generales(): void
+    {
+        $this->actingAs($this->admin);
+        $this->makeCalendarRoute('Orán - Salta');
+        $this->makeCalendarRoute('Ruta vieja', active: false);
+        $this->makeCalendarRoute('Ruta dada de baja')->delete();
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Días con servicio de cada ruta')
+            ->assertSee('Orán - Salta')
+            ->assertSee('Ruta vieja (inactiva)')
+            ->assertDontSee('Ruta dada de baja')
+            ->assertDontSee('Días de la semana con servicio')
+            ->assertDontSee('Todavía no hay rutas.');
+    }
+
+    public function test_sin_rutas_la_lista_avisa_que_no_hay(): void
+    {
+        $this->actingAs($this->admin);
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Todavía no hay rutas.');
+    }
+
+    public function test_una_ruta_no_configurada_aparece_con_los_dias_por_defecto(): void
+    {
+        $this->actingAs($this->admin);
+        Setting::set(Setting::SERVICE_WEEKDAYS, json_encode([2, 3, 4, 5, 6]));
+        $configurada = $this->makeCalendarRoute('Orán - Salta');
+        $nueva = $this->makeCalendarRoute('Salta - Orán');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([['route_id' => $configurada->id, 'weekdays' => [2, 5]]]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSet("data.route_weekdays.route_{$configurada->id}", ['2', '5'])
+            ->assertSet("data.route_weekdays.route_{$nueva->id}", ['2', '3', '4', '5', '6']);
+    }
+
+    public function test_una_ruta_eliminada_se_quita_de_los_dias_por_ruta(): void
+    {
+        $this->actingAs($this->admin);
+        $ida = $this->makeCalendarRoute('Orán - Salta');
+        $borrada = $this->makeCalendarRoute('Borrada');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $ida->id, 'weekdays' => [2]],
+            ['route_id' => $borrada->id, 'weekdays' => [3]],
+        ]));
+        $borrada->delete();
+
+        Livewire::test(TicketSettings::class)
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        Setting::flushCache();
+
+        $this->assertSame([$ida->id => [2]], Setting::routeWeekdays());
+    }
+
+    public function test_las_excepciones_se_cargan_ordenadas_por_fecha(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-28', 'has_service' => true, 'reason' => null],
+            ['date' => '2026-12-21', 'has_service' => true, 'reason' => null],
+        ]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSet('data.service_exceptions', fn (array $items): bool => array_column(array_values($items), 'date') === ['2026-12-21', '2026-12-28']);
+    }
+
+    public function test_cada_excepcion_muestra_su_resumen(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $refuerzo = $this->makeCalendarRoute('El Charco - F. Varela (Refuerzo)');
+        $vuelta = $this->makeCalendarRoute('F. Varela - El Charco');
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-21', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad', 'route_ids' => []],
+            ['date' => '2026-12-28', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id, $vuelta->id]],
+        ]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Lun 21/12/2026 · Con servicio · El Charco - F. Varela (Refuerzo)')
+            ->assertSee('Vie 25/12/2026 · Sin servicio · Todas las rutas · Navidad')
+            ->assertSee('Lun 28/12/2026 · Con servicio · El Charco - F. Varela (Refuerzo) y F. Varela - El Charco');
+    }
+
+    public function test_el_resumen_omite_el_tipo_mientras_no_se_elige(): void
+    {
+        $this->actingAs($this->admin);
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', ['a' => ['date' => '2026-12-21', 'has_service' => null, 'reason' => null, 'route_ids' => []]])
+            ->assertSee('Lun 21/12/2026 · Todas las rutas');
+    }
+
+    public function test_una_ruta_sin_dias_muestra_las_fechas_en_que_sale_por_excepcion(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $refuerzo = $this->makeCalendarRoute('Oran - Salta (Refuerzo)');
+        $normal = $this->makeCalendarRoute('Oran - Salta');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $refuerzo->id, 'weekdays' => []],
+            ['route_id' => $normal->id, 'weekdays' => [2, 5]],
+        ]));
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-28', 'has_service' => true, 'reason' => null, 'route_ids' => []],
+            ['date' => '2026-12-21', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+            ['date' => '2026-12-23', 'has_service' => true, 'reason' => null, 'route_ids' => [$normal->id]],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad', 'route_ids' => []],
+        ]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Sale solo por excepción: 21/12 y 28/12.')
+            ->assertDontSee('Sin días ni excepciones con servicio: no sale.');
+    }
+
+    public function test_una_ruta_sin_dias_ni_excepciones_avisa_que_no_sale(): void
+    {
+        $this->actingAs($this->admin);
+        $refuerzo = $this->makeCalendarRoute('Oran - Salta (Refuerzo)');
+
+        Livewire::test(TicketSettings::class)
+            ->assertDontSee('Sin días ni excepciones con servicio: no sale.')
+            ->set("data.route_weekdays.route_{$refuerzo->id}", [])
+            ->assertSee('Sin días ni excepciones con servicio: no sale.');
+    }
+
+    public function test_cada_ruta_con_dias_muestra_sus_proximas_salidas_con_las_excepciones(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $ruta = $this->makeCalendarRoute('Oran - Salta');
+        $otra = $this->makeCalendarRoute('Salta - Oran');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $ruta->id, 'weekdays' => [2, 5]],
+            ['route_id' => $otra->id, 'weekdays' => [2, 5]],
+        ]));
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-04', 'has_service' => false, 'reason' => null, 'route_ids' => []],
+            ['date' => '2026-12-07', 'has_service' => true, 'reason' => null, 'route_ids' => [$ruta->id]],
+        ]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Próximas salidas: Mar 01/12, Lun 07/12, Mar 08/12 y Vie 11/12.')
+            ->assertSee('Próximas salidas: Mar 01/12, Mar 08/12, Vie 11/12 y Mar 15/12.');
+    }
+
+    public function test_las_proximas_salidas_se_actualizan_sin_guardar(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $ruta = $this->makeCalendarRoute('Oran - Salta');
+
+        Livewire::test(TicketSettings::class)
+            ->set("data.route_weekdays.route_{$ruta->id}", ['7'])
+            ->assertSee('Próximas salidas: Dom 06/12, Dom 13/12, Dom 20/12 y Dom 27/12.')
+            ->set('data.service_exceptions', ['a' => ['date' => '2026-12-13', 'has_service' => '0', 'reason' => null, 'route_ids' => []]])
+            ->assertSee('Próximas salidas: Dom 06/12, Dom 20/12, Dom 27/12 y Dom 03/01.');
+    }
+
+    public function test_una_ruta_con_todas_sus_salidas_bloqueadas_lo_avisa(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $ruta = $this->makeCalendarRoute('Oran - Salta');
+        $exceptions = [];
+
+        for ($date = Carbon::parse('2026-12-01'); $date->lte(Carbon::parse('2027-12-01')); $date = $date->addWeek()) {
+            $exceptions[] = ['date' => $date->format('Y-m-d'), 'has_service' => false, 'reason' => null, 'route_ids' => [$ruta->id]];
+        }
+
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([['route_id' => $ruta->id, 'weekdays' => [2]]]));
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode($exceptions));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Las excepciones bloquean todas sus salidas del próximo año.');
+    }
+
+    public function test_en_escritorio_las_rutas_van_de_a_dos_por_fila(): void
+    {
+        $this->actingAs($this->admin);
+        $this->makeCalendarRoute('Oran - Salta');
+
+        $section = collect(Livewire::test(TicketSettings::class)->instance()->form->getFlatComponents())
+            ->first(fn ($child): bool => $child instanceof \Filament\Schemas\Components\Section && $child->getHeading() === 'Días con servicio de cada ruta');
+
+        $this->assertSame(1, $section->getColumns('default'));
+        $this->assertSame(2, $section->getColumns('lg'));
+    }
+
+    public function test_los_dias_de_cada_ruta_son_botones_cortos_en_una_fila(): void
+    {
+        $this->actingAs($this->admin);
+        $this->makeCalendarRoute('Oran - Salta');
+
+        $field = collect(Livewire::test(TicketSettings::class)->instance()->form->getFlatComponents())
+            ->first(fn ($child): bool => $child instanceof \Filament\Forms\Components\ToggleButtons);
+
+        $this->assertTrue($field->isMultiple());
+        $this->assertSame(['1' => 'Lu', '2' => 'Ma', '3' => 'Mi', '4' => 'Ju', '5' => 'Vi', '6' => 'Sá', '7' => 'Do'], $field->getOptions());
+    }
+
+    public function test_una_excepcion_nueva_no_trae_el_tipo_elegido(): void
+    {
+        $this->actingAs($this->admin);
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [])
+            ->callAction(TestAction::make('add')->schemaComponent('service_exceptions'))
+            ->assertSet('data.service_exceptions', fn (array $items): bool => count($items) === 1
+                && array_values($items)[0]['has_service'] === null);
+    }
+
+    public function test_guardar_una_excepcion_sin_tipo_pide_elegirlo(): void
+    {
+        $this->actingAs($this->admin);
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', ['a' => ['date' => today()->addWeek()->format('Y-m-d'), 'has_service' => null, 'reason' => null, 'route_ids' => []]])
+            ->call('save')
+            ->assertHasFormErrors(['service_exceptions.a.has_service' => 'Elegí si hay servicio.']);
+    }
+
+    public function test_una_excepcion_sin_rutas_avisa_que_alcanza_a_todas(): void
+    {
+        $this->actingAs($this->admin);
+        $ruta = $this->makeCalendarRoute('Oran - Salta');
+        $exception = ['date' => '2026-12-21', 'reason' => null, 'route_ids' => []];
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', ['a' => [...$exception, 'has_service' => null]])
+            ->assertDontSee('Se bloquean todas las rutas ese día.')
+            ->set('data.service_exceptions.a.has_service', '0')
+            ->assertSee('Se bloquean todas las rutas ese día.')
+            ->set('data.service_exceptions.a.has_service', '1')
+            ->assertSee('Se habilitan todas las rutas ese día, también las que no tienen días.')
+            ->set('data.service_exceptions.a.route_ids', [(string) $ruta->id])
+            ->assertDontSee('Se habilitan todas las rutas ese día');
+    }
+
+    public function test_borrar_una_excepcion_pide_confirmacion(): void
+    {
+        $this->actingAs($this->admin);
+
+        $repeater = collect(Livewire::test(TicketSettings::class)->instance()->form->getFlatComponents())
+            ->first(fn ($child): bool => $child instanceof \Filament\Forms\Components\Repeater && $child->getName() === 'service_exceptions');
+
+        $this->assertTrue($repeater->getDeleteAction()->isConfirmationRequired());
+        $this->assertFalse($repeater->isItemLabelTruncated());
+    }
+
+    public function test_una_excepcion_nueva_sin_fecha_se_resume_como_nueva(): void
+    {
+        $this->actingAs($this->admin);
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', ['a' => ['date' => null, 'has_service' => '0', 'reason' => null, 'route_ids' => []]])
+            ->assertSee('Nueva excepción');
     }
 
     public function test_una_fecha_repetida_se_rechaza_sin_cambiar_la_configuracion(): void
@@ -693,6 +962,16 @@ class TicketSettingsTest extends TestCase
     }
 
     // ====================== Apariencia ======================
+
+    /**
+     * Ruta para el calendario, en un colectivo propio.
+     */
+    private function makeCalendarRoute(string $name, bool $active = true): Route
+    {
+        $bus = Bus::create(['name' => "Colectivo {$name}", 'plate' => strtoupper(substr(md5($name), 0, 7)), 'seat_count' => 4, 'floors' => 1]);
+
+        return Route::create(['name' => $name, 'bus_id' => $bus->id, 'is_active' => $active]);
+    }
 
     private function adminWithPermissions(string ...$permissions): User
     {
@@ -1847,7 +2126,7 @@ class TicketSettingsTest extends TestCase
 
         $component = Livewire::test(TicketSettings::class)
             ->set('data.contact_lines', ['a' => ['name' => 'Orán', 'phone' => 'llamar al 3878']])
-            ->set('data.service_weekdays', [])
+            ->set('data.service_exceptions', ['a' => ['date' => null, 'has_service' => '0', 'reason' => null, 'route_ids' => []]])
             ->call('save')
             ->assertNotified(
                 \Filament\Notifications\Notification::make()
@@ -1883,6 +2162,7 @@ class TicketSettingsTest extends TestCase
     public function test_la_explicacion_de_contrasena_aparece_una_sola_vez_y_los_permisos_van_en_tooltip(): void
     {
         $this->actingAs($this->admin);
+        $this->makeCalendarRoute('Orán - Salta');
 
         $component = Livewire::test(TicketSettings::class)
             ->assertSeeText('Se pide la contraseña de quien hace la acción. Si no coincide, la acción no se ejecuta.')
@@ -1891,8 +2171,10 @@ class TicketSettingsTest extends TestCase
         $this->assertSame(1, substr_count($component->html(), 'Si no coincide'));
 
         $calendarHint = collect($component->instance()->form->getFlatComponents())
-            ->first(fn ($child): bool => $child instanceof \Filament\Forms\Components\CheckboxList)
-            ->getHintIconTooltip();
+            ->first(fn ($child): bool => $child instanceof \Filament\Schemas\Components\Section && $child->getHeading() === 'Días con servicio de cada ruta')
+            ->getChildSchema(\Filament\Schemas\Components\Section::AFTER_HEADER_SCHEMA_KEY)
+            ->getComponents()[0]
+            ->getTooltip();
 
         $this->assertStringContainsString('Vender en días sin servicio', $calendarHint);
     }
@@ -1988,20 +2270,22 @@ class TicketSettingsTest extends TestCase
             ->assertSet('data.whatsapp_mensaje', 'Tu pasaje: {link}');
     }
 
-    public function test_sin_dias_de_servicio_no_se_guarda(): void
+    public function test_una_ruta_sin_dias_se_guarda(): void
     {
         $this->actingAs($this->admin);
+        $refuerzo = $this->makeCalendarRoute('F. Varela - El Charco (Refuerzo)');
 
         Livewire::test(TicketSettings::class)
-            ->set('data.service_weekdays', [])
+            ->set("data.route_weekdays.route_{$refuerzo->id}", [])
             ->call('save')
-            ->assertHasFormErrors(['service_weekdays' => 'required'])
-            ->assertSee('Elegí al menos un día con servicio.');
+            ->assertHasNoFormErrors()
+            ->assertDontSee('Elegí al menos un día con servicio.');
 
         Setting::flushCache();
 
+        $this->assertSame([$refuerzo->id => []], Setting::routeWeekdays());
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $refuerzo->id));
         $this->assertSame(Setting::SERVICE_WEEKDAYS_DEFAULT, Setting::serviceWeekdays());
-        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_WEEKDAYS]);
     }
 
     public function test_una_excepcion_con_fecha_pasada_se_rechaza(): void
@@ -2389,11 +2673,14 @@ class TicketSettingsTest extends TestCase
         Setting::set(Setting::SERVICE_WEEKDAYS, json_encode([1, 2, 3, 4, 5]));
         $storedExceptions = Setting::serviceExceptions();
 
+        $ruta = $this->makeCalendarRoute('Orán - Salta');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([['route_id' => $ruta->id, 'weekdays' => [2, 5]]]));
+
         $this->actingAs($this->adminWithoutTabPermissions());
 
         Livewire::test(TicketSettings::class)
             ->set('data.venta_limite_horas', 8)
-            ->set('data.service_weekdays', ['7'])
+            ->set('data.route_weekdays', ["route_{$ruta->id}" => ['7']])
             ->set('data.service_exceptions', [
                 'a' => ['date' => '2026-12-25', 'has_service' => '0', 'reason' => 'Navidad'],
             ])
@@ -2404,6 +2691,7 @@ class TicketSettingsTest extends TestCase
 
         $this->assertSame(8, Setting::getInt(Setting::VENTA_LIMITE_HORAS));
         $this->assertSame([1, 2, 3, 4, 5], Setting::serviceWeekdays());
+        $this->assertSame([$ruta->id => [2, 5]], Setting::routeWeekdays());
         $this->assertSame($storedExceptions, Setting::serviceExceptions());
         $this->assertNull(\App\Support\ServiceDays::exceptionFor('2026-12-25'));
     }
@@ -2482,10 +2770,10 @@ class TicketSettingsTest extends TestCase
 
         $component = Livewire::test(TicketSettings::class)
             ->set('data.contact_lines', ['a' => ['name' => 'Orán', 'phone' => 'llamar al 3878']])
-            ->set('data.service_weekdays', [])
+            ->set('data.service_exceptions', ['a' => ['date' => null, 'has_service' => '0', 'reason' => null, 'route_ids' => []]])
             ->call('save')
             ->assertHasFormErrors(['contact_lines.a.phone'])
-            ->assertHasNoFormErrors(['service_weekdays'])
+            ->assertHasNoFormErrors(['service_exceptions.a.date'])
             ->assertNotified(
                 \Filament\Notifications\Notification::make()
                     ->title('No se guardaron los cambios')

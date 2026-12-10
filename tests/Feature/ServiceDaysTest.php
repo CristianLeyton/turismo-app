@@ -265,6 +265,119 @@ class ServiceDaysTest extends TestCase
         );
     }
 
+    // ====================== Días por ruta ======================
+
+    public function test_sin_dias_por_ruta_guardados_no_hay_rutas_configuradas(): void
+    {
+        $this->assertSame([], Setting::routeWeekdays());
+    }
+
+    public function test_dias_por_ruta_se_leen_normalizados_y_descartan_lo_invalido(): void
+    {
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => '5', 'weekdays' => [5, '2', 2, 9, 'x']],
+            ['route_id' => 3, 'weekdays' => []],
+            ['route_id' => 0, 'weekdays' => [1]],
+            ['route_id' => 7],
+            'basura',
+        ]));
+
+        $this->assertSame([3 => [], 5 => [2, 5]], Setting::routeWeekdays());
+    }
+
+    public function test_dias_por_ruta_con_json_invalido_no_configura_rutas(): void
+    {
+        Setting::set(Setting::ROUTE_WEEKDAYS, 'no es json');
+
+        $this->assertSame([], Setting::routeWeekdays());
+    }
+
+    public function test_ruta_configurada_usa_sus_dias_y_la_otra_los_dias_por_defecto(): void
+    {
+        [$ida, $vuelta] = $this->makeOppositeRoutes();
+        $this->saveRouteWeekdays([$ida->id => [2, 5]]);
+
+        $this->assertFalse(ServiceDays::hasService('2026-12-23', $ida->id), 'El miércoles no está entre los días de la ida.');
+        $this->assertTrue(ServiceDays::hasService('2026-12-22', $ida->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-23', $vuelta->id), 'La vuelta sigue con los días por defecto.');
+        $this->assertTrue(ServiceDays::hasService('2026-12-23'), 'Sin ruta rigen los días por defecto.');
+    }
+
+    public function test_ruta_sin_dias_solo_tiene_servicio_con_una_excepcion_con_servicio(): void
+    {
+        [$ida, $vuelta] = $this->makeOppositeRoutes();
+        $this->saveRouteWeekdays([$ida->id => []]);
+        $this->saveExceptions([['date' => '2026-12-21', 'has_service' => true, 'reason' => null, 'route_ids' => [$ida->id]]]);
+
+        $this->assertTrue(ServiceDays::hasService('2026-12-21', $ida->id));
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $ida->id));
+        $this->assertFalse(ServiceDays::hasService('2026-12-26', $ida->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-22', $vuelta->id));
+    }
+
+    public function test_excepcion_sin_servicio_manda_sobre_los_dias_de_la_ruta(): void
+    {
+        [$ida] = $this->makeOppositeRoutes();
+        $this->saveRouteWeekdays([$ida->id => [2, 5]]);
+        $this->saveExceptions([['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad']]);
+
+        $this->assertFalse(ServiceDays::hasService('2026-12-25', $ida->id));
+    }
+
+    public function test_ruta_nueva_usa_los_dias_por_defecto(): void
+    {
+        [$ida] = $this->makeOppositeRoutes();
+        Setting::set(Setting::SERVICE_WEEKDAYS, json_encode([2, 3, 4, 5, 6]));
+        $this->saveRouteWeekdays([$ida->id => [2, 5]]);
+        $nueva = Route::create(['name' => 'Nueva', 'bus_id' => $ida->bus_id, 'is_active' => true]);
+
+        $this->assertTrue(ServiceDays::hasService('2026-12-23', $nueva->id));
+        $this->assertFalse(ServiceDays::hasService('2026-12-21', $nueva->id));
+    }
+
+    public function test_un_tramo_con_una_ruta_configurada_y_otra_no_tiene_servicio_si_alguna_lo_tiene(): void
+    {
+        [$ida] = $this->makeOppositeRoutes();
+        $refuerzo = Route::create(['name' => 'Orán - Salta (Refuerzo)', 'bus_id' => $ida->bus_id, 'is_active' => true]);
+        $this->saveRouteWeekdays([$refuerzo->id => [], $ida->id => [2, 5]]);
+
+        $this->assertFalse(ServiceDays::hasServiceForAnyRoute('2026-12-23', [$ida->id, $refuerzo->id]));
+
+        $this->saveRouteWeekdays([$refuerzo->id => [3], $ida->id => [2, 5]]);
+
+        $this->assertTrue(ServiceDays::hasServiceForAnyRoute('2026-12-23', [$ida->id, $refuerzo->id]));
+    }
+
+    public function test_fechas_deshabilitadas_con_dias_por_ruta(): void
+    {
+        [$ida, $vuelta] = $this->makeOppositeRoutes();
+        $this->saveRouteWeekdays([$ida->id => [2, 5], $vuelta->id => [3, 6]]);
+        $from = Carbon::parse('2026-12-21');
+        $to = Carbon::parse('2026-12-27');
+
+        $this->assertSame(
+            ['2026-12-21', '2026-12-23', '2026-12-24', '2026-12-26', '2026-12-27'],
+            ServiceDays::disabledDatesBetween($from, $to, [$ida->id]),
+        );
+        $this->assertSame(
+            ['2026-12-21', '2026-12-24', '2026-12-27'],
+            ServiceDays::disabledDatesBetween($from, $to, [$ida->id, $vuelta->id]),
+        );
+        $this->assertSame(['2026-12-27'], ServiceDays::disabledDatesBetween($from, $to), 'Sin rutas rigen los días por defecto.');
+    }
+
+    /**
+     * @param  array<int, list<int>>  $weekdaysByRoute
+     */
+    private function saveRouteWeekdays(array $weekdaysByRoute): void
+    {
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode(array_map(
+            fn (int $routeId, array $weekdays): array => ['route_id' => $routeId, 'weekdays' => $weekdays],
+            array_keys($weekdaysByRoute),
+            $weekdaysByRoute,
+        )));
+    }
+
     /**
      * @param  list<array{date: string, has_service: bool, reason: ?string, route_ids?: list<mixed>}>  $exceptions
      */

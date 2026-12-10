@@ -676,6 +676,34 @@ class ClientPanelTicketsTest extends TestCase
         $this->assertNull($f['ticket']->fresh()->trip_id);
     }
 
+    public function test_el_cliente_respeta_los_dias_de_su_ruta(): void
+    {
+        $f = $this->createPendingTicket('11223344');
+        $other = $this->createPendingTicket('55667788');
+        // La ruta del boleto solo sale los miércoles; la otra usa los días por defecto.
+        \App\Models\Setting::set(\App\Models\Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $f['route']->id, 'weekdays' => [3]],
+        ]));
+        $this->identify($f['client']->dni);
+
+        $this->assertContains('2026-10-06', $this->clientCalendar($f['ticket']));
+        $this->assertNotContains('2026-10-07', $this->clientCalendar($f['ticket']));
+        $this->assertNotContains('2026-10-06', $this->clientCalendar($other['ticket']));
+
+        try {
+            app(ClientTicketAssignmentService::class)->assign($f['ticket'], [
+                'date' => '2026-10-06',
+                'schedule_id' => $f['schedule']->id,
+                'seat_id' => Seat::where('bus_id', $f['bus']->id)->first()->id,
+            ]);
+            $this->fail('Debió rechazar un día que la ruta no sale.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('06/10/2026 es un día sin servicio', $e->errors()['date'][0]);
+        }
+
+        $this->assertNull($f['ticket']->fresh()->trip_id);
+    }
+
     public function test_el_calendario_del_cliente_siempre_deshabilita_los_dias_sin_servicio(): void
     {
         $f = $this->createPendingTicket('11223344');

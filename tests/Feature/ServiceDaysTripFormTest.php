@@ -103,6 +103,30 @@ class ServiceDaysTripFormTest extends TestCase
         $this->assertFalse($this->validate($vueltaField, '2026-10-06')->fails());
     }
 
+    public function test_sin_permiso_una_ruta_sin_dias_solo_acepta_su_fecha_habilitada(): void
+    {
+        $this->actingAs(User::factory()->vendedor()->create());
+
+        $bus = \App\Models\Bus::create(['name' => 'Linea T', 'plate' => 'TTT111', 'seat_count' => 4, 'floors' => 1]);
+        $refuerzo = \App\Models\Route::create(['name' => 'Orán - Salta T (Refuerzo)', 'bus_id' => $bus->id, 'is_active' => true]);
+        $normal = \App\Models\Route::create(['name' => 'Orán - Salta T', 'bus_id' => $bus->id, 'is_active' => true]);
+        \App\Models\Setting::set(\App\Models\Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $refuerzo->id, 'weekdays' => []],
+        ]));
+        \App\Models\Setting::set(\App\Models\Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-10-05', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+        ]));
+
+        $refuerzoField = $this->tripDateField($refuerzo->id);
+        $this->assertNotContains('2026-10-05', $refuerzoField->getDisabledDates());
+        $this->assertFalse($this->validate($refuerzoField, '2026-10-05')->fails());
+        $this->assertContains('2026-10-06', $refuerzoField->getDisabledDates());
+        $this->assertTrue($this->validate($refuerzoField, '2026-10-06')->fails());
+
+        $normalField = $this->tripDateField($normal->id);
+        $this->assertNotContains('2026-10-06', $normalField->getDisabledDates(), 'La otra ruta sigue con los días por defecto.');
+    }
+
     private function tripDateField(?int $routeId = null): DatePicker
     {
         $livewire = Livewire::test(ManageTrips::class)->instance();

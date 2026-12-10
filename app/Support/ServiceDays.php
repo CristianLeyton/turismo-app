@@ -12,9 +12,10 @@ use Carbon\CarbonInterface;
  *
  * Una fecha tiene servicio en una ruta si su día de la semana tiene servicio
  * en esa ruta (sus días configurados o, si nunca se configuraron, los días
- * por defecto), salvo que exista una excepción para esa fecha que aplique a
- * la ruta, que manda. Sin ruta rigen los días por defecto. Una excepción sin rutas aplica a todas;
- * con rutas, solo a esas. Un tramo (origen a destino) tiene servicio si al
+ * por defecto), salvo que una excepción de esa fecha alcance a la ruta, que
+ * manda. Sin ruta rigen los días por defecto. Una excepción sin rutas aplica
+ * a todas; con rutas, solo a esas. Una fecha puede tener varias excepciones,
+ * pero la configuración no deja que dos alcancen a la misma ruta. Un tramo (origen a destino) tiene servicio si al
  * menos una de las rutas que lo recorren lo tiene.
  *
  * Quien tenga el permiso `tickets.vender_dia_sin_servicio` puede elegir
@@ -37,7 +38,7 @@ class ServiceDays
     {
         $date = self::toDate($date);
 
-        return self::evaluate($date, self::exceptionFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeId);
+        return self::evaluate($date, self::exceptionsFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeId);
     }
 
     /**
@@ -50,19 +51,30 @@ class ServiceDays
     {
         $date = self::toDate($date);
 
-        return self::evaluateAny($date, self::exceptionFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeIds);
+        return self::evaluateAny($date, self::exceptionsFor($date), Setting::serviceWeekdays(), Setting::routeWeekdays(), $routeIds);
     }
 
     /**
-     * Excepción configurada para la fecha (si hay varias, la última), o null.
+     * Excepción de la fecha para todas las rutas o, si no hay, la primera de
+     * la fecha; null sin excepciones.
      *
      * @return array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}|null
      */
     public static function exceptionFor(CarbonInterface|string $date): ?array
     {
-        $key = self::toDate($date)->format('Y-m-d');
+        $exceptions = self::exceptionsFor($date);
 
-        return self::exceptionsByDate()[$key] ?? null;
+        return self::exceptionForRoute($exceptions, null) ?? $exceptions[0] ?? null;
+    }
+
+    /**
+     * Todas las excepciones configuradas para la fecha, en el orden guardado.
+     *
+     * @return list<array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}>
+     */
+    public static function exceptionsFor(CarbonInterface|string $date): array
+    {
+        return self::exceptionsByDate()[self::toDate($date)->format('Y-m-d')] ?? [];
     }
 
     /**
@@ -117,7 +129,7 @@ class ServiceDays
         for ($day = $from->copy()->startOfDay(); $day->lte($to); $day->addDay()) {
             $key = $day->format('Y-m-d');
 
-            if (! self::evaluateAny($day, $exceptions[$key] ?? null, $weekdays, $routeWeekdays, $routeIds)) {
+            if (! self::evaluateAny($day, $exceptions[$key] ?? [], $weekdays, $routeWeekdays, $routeIds)) {
                 $disabled[] = $key;
             }
         }
@@ -192,60 +204,90 @@ class ServiceDays
     }
 
     /**
-     * "El 25/12/2026 es un día sin servicio (Navidad)." o, si la excepción
-     * es de algunas rutas, "El 24/12/2026 es un día sin servicio para
-     * Orán - Salta (Mantenimiento).". El motivo y las rutas solo se
-     * muestran si la excepción "sin servicio" aplica a las rutas evaluadas:
-     * un día de la semana sin servicio no toma el motivo de otra ruta.
+     * "El 25/12/2026 es un día sin servicio (Navidad)." o, si las excepciones
+     * son de algunas rutas, "El 24/12/2026 es un día sin servicio para
+     * Orán - Salta (Mantenimiento).". Las rutas y los motivos salen de las
+     * excepciones "sin servicio" que alcanzan a las rutas evaluadas (si son
+     * varias, con los motivos distintos unidos por " / "): un día de la
+     * semana sin servicio no toma el motivo de otra ruta.
      *
      * @param  list<int>|null  $routeIds
      */
     private static function message(CarbonInterface|string $date, ?array $routeIds): string
     {
         $date = self::toDate($date);
-        $exception = self::exceptionFor($date);
-        $reason = null;
+        $blocking = array_values(array_filter(self::exceptionsFor($date), fn (array $exception): bool => ! $exception['has_service']));
+        $allRoutes = self::exceptionForRoute($blocking, null);
+        $reasons = [];
         $routeNames = [];
 
-        if ($exception !== null && ! $exception['has_service']) {
-            if ($exception['route_ids'] === []) {
-                $reason = $exception['reason'];
-            } else {
-                $blockedIds = array_values(array_intersect($exception['route_ids'], $routeIds ?? []));
+        if ($allRoutes !== null) {
+            $reasons = [$allRoutes['reason']];
+        } else {
+            $blockedIds = [];
 
-                if ($blockedIds !== []) {
-                    $reason = $exception['reason'];
-                    $routeNames = Route::query()->whereKey($blockedIds)->orderBy('name')->pluck('name')->all();
+            foreach ($blocking as $exception) {
+                $ids = array_intersect($exception['route_ids'], $routeIds ?? []);
+
+                if ($ids !== []) {
+                    $blockedIds = [...$blockedIds, ...$ids];
+                    $reasons[] = $exception['reason'];
                 }
             }
+
+            if ($blockedIds !== []) {
+                $routeNames = Route::query()->whereKey(array_unique($blockedIds))->orderBy('name')->pluck('name')->all();
+            }
         }
+
+        $reason = collect($reasons)->filter()->unique()->implode(' / ');
 
         return sprintf(
             'El %s es un día sin servicio%s%s.',
             $date->format('d/m/Y'),
             $routeNames !== [] ? ' para '.implode(', ', $routeNames) : '',
-            filled($reason) ? " ({$reason})" : '',
+            $reason !== '' ? " ({$reason})" : '',
         );
     }
 
     /**
-     * Servicio de una fecha en una ruta (o sin ruta), con la excepción y los
-     * días de la semana ya leídos.
+     * Servicio de una fecha en una ruta (o sin ruta), con las excepciones de
+     * la fecha y los días de la semana ya leídos.
      *
-     * @param  array{has_service: bool, route_ids: list<int>}|null  $exception
+     * @param  list<array{has_service: bool, route_ids: list<int>}>  $exceptions
      * @param  list<int>  $defaultWeekdays
      * @param  array<int, list<int>>  $routeWeekdays
      */
-    private static function evaluate(CarbonInterface $date, ?array $exception, array $defaultWeekdays, array $routeWeekdays, ?int $routeId): bool
+    private static function evaluate(CarbonInterface $date, array $exceptions, array $defaultWeekdays, array $routeWeekdays, ?int $routeId): bool
     {
-        $applies = $exception !== null && (
-            $exception['route_ids'] === []
-            || ($routeId !== null && in_array($routeId, $exception['route_ids'], true))
-        );
+        $exception = self::exceptionForRoute($exceptions, $routeId);
 
-        return $applies
+        return $exception !== null
             ? $exception['has_service']
             : in_array($date->dayOfWeekIso, self::weekdaysFor($routeId, $defaultWeekdays, $routeWeekdays), true);
+    }
+
+    /**
+     * Excepción que alcanza a la ruta entre las de una fecha: la que la
+     * incluye o la de todas las rutas; sin ruta, solo la de todas las rutas.
+     * Si por datos cargados a mano la alcanzan dos, gana la última.
+     *
+     * @template TException of array{has_service: bool, route_ids: list<int>}
+     *
+     * @param  list<TException>  $exceptions
+     * @return TException|null
+     */
+    private static function exceptionForRoute(array $exceptions, ?int $routeId): ?array
+    {
+        $found = null;
+
+        foreach ($exceptions as $exception) {
+            if ($exception['route_ids'] === [] || ($routeId !== null && in_array($routeId, $exception['route_ids'], true))) {
+                $found = $exception;
+            }
+        }
+
+        return $found;
     }
 
     /**
@@ -266,19 +308,19 @@ class ServiceDays
     /**
      * Servicio de una fecha en al menos una de las rutas.
      *
-     * @param  array{has_service: bool, route_ids: list<int>}|null  $exception
+     * @param  list<array{has_service: bool, route_ids: list<int>}>  $exceptions
      * @param  list<int>  $defaultWeekdays
      * @param  array<int, list<int>>  $routeWeekdays
      * @param  list<int>|null  $routeIds
      */
-    private static function evaluateAny(CarbonInterface $date, ?array $exception, array $defaultWeekdays, array $routeWeekdays, ?array $routeIds): bool
+    private static function evaluateAny(CarbonInterface $date, array $exceptions, array $defaultWeekdays, array $routeWeekdays, ?array $routeIds): bool
     {
         if (blank($routeIds)) {
-            return self::evaluate($date, $exception, $defaultWeekdays, $routeWeekdays, null);
+            return self::evaluate($date, $exceptions, $defaultWeekdays, $routeWeekdays, null);
         }
 
         foreach ($routeIds as $routeId) {
-            if (self::evaluate($date, $exception, $defaultWeekdays, $routeWeekdays, (int) $routeId)) {
+            if (self::evaluate($date, $exceptions, $defaultWeekdays, $routeWeekdays, (int) $routeId)) {
                 return true;
             }
         }
@@ -287,16 +329,16 @@ class ServiceDays
     }
 
     /**
-     * Excepciones indexadas por fecha; ante fechas repetidas gana la última.
+     * Excepciones agrupadas por fecha, en el orden guardado.
      *
-     * @return array<string, array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}>
+     * @return array<string, list<array{date: string, has_service: bool, reason: ?string, route_ids: list<int>}>>
      */
     private static function exceptionsByDate(): array
     {
         $byDate = [];
 
         foreach (Setting::serviceExceptions() as $exception) {
-            $byDate[self::toDate($exception['date'])->format('Y-m-d')] = $exception;
+            $byDate[self::toDate($exception['date'])->format('Y-m-d')][] = $exception;
         }
 
         return $byDate;

@@ -366,6 +366,139 @@ class ServiceDaysTest extends TestCase
         $this->assertSame(['2026-12-27'], ServiceDays::disabledDatesBetween($from, $to), 'Sin rutas rigen los días por defecto.');
     }
 
+    // ====================== Varias excepciones por fecha ======================
+
+    public function test_el_mismo_dia_una_ruta_bloqueada_y_otra_habilitada(): void
+    {
+        [$ida, , $oran, $salta] = $this->makeOppositeRoutes();
+        $refuerzo = $this->makeRoute('Orán - Salta (Refuerzo)', $oran, $salta);
+        $this->saveRouteWeekdays([$ida->id => [2, 5], $refuerzo->id => []]);
+        $this->saveExceptions([
+            ['date' => '2026-12-22', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-22', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+        ]);
+
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $ida->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-22', $refuerzo->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-25', $ida->id), 'Los demás días siguen los días de la ruta.');
+        $this->assertFalse(ServiceDays::hasService('2026-12-25', $refuerzo->id));
+    }
+
+    public function test_una_ruta_que_no_figura_en_ninguna_excepcion_del_dia_sigue_sus_dias(): void
+    {
+        [$ida, $vuelta, $oran, $salta] = $this->makeOppositeRoutes();
+        $refuerzo = $this->makeRoute('Orán - Salta (Refuerzo)', $oran, $salta);
+        $this->saveRouteWeekdays([$ida->id => [2, 5], $vuelta->id => [3, 6], $refuerzo->id => []]);
+        $this->saveExceptions([
+            ['date' => '2026-12-22', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-22', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+        ]);
+
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $vuelta->id), 'La vuelta no sale los martes.');
+        $this->assertTrue(ServiceDays::hasService('2026-12-23', $vuelta->id));
+        $this->assertTrue(ServiceDays::hasService('2026-12-22'), 'Sin ruta rigen los días por defecto.');
+    }
+
+    public function test_un_tramo_con_una_ruta_bloqueada_y_otra_habilitada_el_mismo_dia_queda_habilitado(): void
+    {
+        [$ida, , $oran, $salta] = $this->makeOppositeRoutes();
+        $refuerzo = $this->makeRoute('Orán - Salta (Refuerzo)', $oran, $salta);
+        $this->saveRouteWeekdays([$ida->id => [2, 5], $refuerzo->id => []]);
+        $this->saveExceptions([
+            ['date' => '2026-12-22', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-22', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+        ]);
+        $routeIds = ServiceDays::routeIdsForSegment($oran->id, $salta->id);
+
+        $this->assertSame([$ida->id, $refuerzo->id], $routeIds);
+        $this->assertSame(
+            ['2026-12-21', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27'],
+            ServiceDays::disabledDatesBetween(Carbon::parse('2026-12-21'), Carbon::parse('2026-12-27'), $routeIds),
+        );
+    }
+
+    public function test_exceptions_for_devuelve_todas_las_de_la_fecha(): void
+    {
+        [$ida, $vuelta] = $this->makeOppositeRoutes();
+        $this->saveExceptions([
+            ['date' => '2026-12-22', 'has_service' => false, 'reason' => 'A', 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-23', 'has_service' => false, 'reason' => 'Otra fecha'],
+            ['date' => '2026-12-22', 'has_service' => true, 'reason' => 'B', 'route_ids' => [$vuelta->id]],
+        ]);
+
+        $this->assertSame(['A', 'B'], array_column(ServiceDays::exceptionsFor('2026-12-22'), 'reason'));
+        $this->assertSame([], ServiceDays::exceptionsFor('2026-12-24'));
+        $this->assertSame('A', ServiceDays::exceptionFor('2026-12-22')['reason'], 'Sin excepción para todas las rutas, la primera.');
+    }
+
+    public function test_exception_for_prefiere_la_de_todas_las_rutas(): void
+    {
+        [$ida] = $this->makeOppositeRoutes();
+        $this->saveExceptions([
+            ['date' => '2026-12-25', 'has_service' => true, 'reason' => 'Ruta', 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-25', 'has_service' => false, 'reason' => 'Navidad'],
+        ]);
+
+        $this->assertSame('Navidad', ServiceDays::exceptionFor('2026-12-25')['reason']);
+    }
+
+    public function test_con_excepciones_superpuestas_cargadas_a_mano_gana_la_ultima(): void
+    {
+        [$ida, $vuelta] = $this->makeOppositeRoutes();
+        $this->saveExceptions([
+            ['date' => '2026-12-22', 'has_service' => true, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-22', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id, $vuelta->id]],
+        ]);
+
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $ida->id));
+        $this->assertFalse(ServiceDays::hasService('2026-12-22', $vuelta->id));
+    }
+
+    public function test_motivo_de_bloqueo_junta_las_rutas_y_motivos_de_excepciones_distintas(): void
+    {
+        [$ida, $vuelta, $oran, $salta] = $this->makeOppositeRoutes();
+        $noche = $this->makeRoute('Orán - Salta (noche)', $oran, $salta);
+        $this->saveExceptions([
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => 'Mantenimiento', 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => 'Paro', 'route_ids' => [$noche->id]],
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => 'Otro sentido', 'route_ids' => [$vuelta->id]],
+        ]);
+
+        $this->assertSame(
+            'El 24/12/2026 es un día sin servicio para Orán - Salta, Orán - Salta (noche) (Mantenimiento / Paro). Elegí otra fecha.',
+            ServiceDays::blockReason('2026-12-24', routeIds: [$ida->id, $noche->id]),
+        );
+    }
+
+    public function test_motivo_de_bloqueo_no_repite_un_motivo_compartido(): void
+    {
+        [$ida, , $oran, $salta] = $this->makeOppositeRoutes();
+        $noche = $this->makeRoute('Orán - Salta (noche)', $oran, $salta);
+        $this->saveExceptions([
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => 'Paro', 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-24', 'has_service' => false, 'reason' => 'Paro', 'route_ids' => [$noche->id]],
+        ]);
+
+        $this->assertSame(
+            'El 24/12/2026 es un día sin servicio para Orán - Salta, Orán - Salta (noche) (Paro). Elegí otra fecha.',
+            ServiceDays::blockReason('2026-12-24', routeIds: [$ida->id, $noche->id]),
+        );
+    }
+
+    /**
+     * Otra ruta de un tramo, en un colectivo propio.
+     */
+    private function makeRoute(string $name, Location $from, Location $to): Route
+    {
+        $bus = Bus::create(['name' => "Colectivo {$name}", 'plate' => strtoupper(substr(md5($name), 0, 6)), 'seat_count' => 4, 'floors' => 1]);
+        $route = Route::create(['name' => $name, 'bus_id' => $bus->id, 'is_active' => true]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $from->id, 'stop_order' => 1]);
+        RouteStop::create(['route_id' => $route->id, 'location_id' => $to->id, 'stop_order' => 2]);
+
+        return $route;
+    }
+
     /**
      * @param  array<int, list<int>>  $weekdaysByRoute
      */

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Fecha con servicio
-Una fecha SHALL tener servicio para una ruta cuando la ruta tiene servicio ese día de la semana, salvo que una excepción de esa fecha la alcance: la excepción manda. Los días de una ruta son los configurados o, si nunca se configuraron, los días por defecto. Una excepción sin rutas elegidas alcanza a todas; con rutas, solo a esas. "Con servicio" habilita la fecha y "sin servicio" la bloquea. Una fecha puede tener varias excepciones, pero a cada ruta la alcanza como máximo una. Sin ninguna ruta que evaluar, rigen los días por defecto.
+Una fecha SHALL tener servicio para una ruta cuando la ruta tiene servicio ese día de la semana (los días configurados o, si nunca se configuraron, los días por defecto), salvo que la alcance una excepción de esa fecha: la excepción manda. Una excepción sin rutas alcanza a todas; con rutas, solo a esas. Una fecha puede tener varias excepciones, pero a cada ruta la alcanza como máximo una. Sin rutas que evaluar, rigen los días por defecto.
 
 #### Scenario: Día de la semana con servicio
 - **WHEN** los días por defecto incluyen el lunes, ninguna ruta tiene días configurados y no hay excepción para el lunes 16/11/2026
@@ -53,7 +53,7 @@ Una fecha SHALL tener servicio para una ruta cuando la ruta tiene servicio ese d
 - **THEN** la ruta tiene servicio en los días por defecto
 
 ### Requirement: Configuración de días de servicio
-Un usuario con el permiso "Configurar calendario de servicio" SHALL poder elegir los días de la semana con servicio de cada ruta y administrar las excepciones por fecha (fecha, con o sin servicio, rutas opcionales y motivo opcional). Una fecha MAY tener varias excepciones, pero una ruta MUST NOT figurar en más de una excepción de la misma fecha, y una excepción sin rutas MUST ser la única de su fecha. Ninguna excepción MUST ser anterior a hoy. Al guardar, las excepciones vencidas se eliminan; sin el permiso, guardar MUST NOT modificar el calendario. Los cambios rigen desde que se guardan.
+Un usuario con el permiso "Configurar calendario de servicio" SHALL poder elegir los días con servicio de cada ruta y administrar excepciones por fecha (fecha, con o sin servicio, rutas y motivo opcionales). Una ruta MUST NOT figurar en dos excepciones de la misma fecha, y una excepción sin rutas MUST ser la única de su fecha. Ninguna excepción MUST ser anterior a hoy; al guardar, las vencidas se eliminan. Sin el permiso, guardar MUST NOT modificar el calendario.
 
 #### Scenario: Agregar un feriado
 - **WHEN** el administrador con el permiso de calendario agrega la excepción 25/12/2026 "sin servicio" con motivo "Navidad", sin elegir rutas, y guarda

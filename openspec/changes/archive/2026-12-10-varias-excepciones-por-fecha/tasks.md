@@ -33,7 +33,7 @@
 ## 4. Cierre
 
 - [x] 4.1 Correr `vendor/bin/pint --dirty --format agent` y los tests de `ServiceDaysTest`, `TicketSettingsTest` y `ServiceDaysSaleTest`. Correr también la suite completa con `--parallel`, que tiene que pasar salvo el test de reprogramación que depende de la fecha y ya falla en `don-esteban`.
-- [ ] 4.2 Probar en el navegador local, en Parámetros > Calendario: cargar dos excepciones del mismo día con rutas distintas y guardar; provocar los dos errores y verificar que los mensajes aparecen en la excepción correcta, también en el ancho del celular.
+- [x] 4.2 Probar en el navegador local, en Parámetros > Calendario: cargar dos excepciones del mismo día con rutas distintas y guardar; provocar los dos errores y verificar que los mensajes aparecen en la excepción correcta, también en el ancho del celular.
 
 ## Workflow follow-up
 

@@ -457,6 +457,26 @@ class TicketSettingsTest extends TestCase
             ->assertSee('Próximas salidas: Mar 01/12, Mar 08/12, Vie 11/12 y Mar 15/12.');
     }
 
+    public function test_las_proximas_salidas_respetan_dos_excepciones_del_mismo_dia(): void
+    {
+        Carbon::setTestNow('2026-12-01');
+        $this->actingAs($this->admin);
+        $ida = $this->makeCalendarRoute('El Charco - F. Varela');
+        $refuerzo = $this->makeCalendarRoute('El Charco - F. Varela (Refuerzo)');
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([
+            ['route_id' => $ida->id, 'weekdays' => [2, 5]],
+            ['route_id' => $refuerzo->id, 'weekdays' => []],
+        ]));
+        Setting::set(Setting::SERVICE_EXCEPTIONS, json_encode([
+            ['date' => '2026-12-08', 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => '2026-12-08', 'has_service' => true, 'reason' => null, 'route_ids' => [$refuerzo->id]],
+        ]));
+
+        Livewire::test(TicketSettings::class)
+            ->assertSee('Próximas salidas: Mar 01/12, Vie 04/12, Vie 11/12 y Mar 15/12.')
+            ->assertSee('Sale solo por excepción: 08/12.');
+    }
+
     public function test_las_proximas_salidas_se_actualizan_sin_guardar(): void
     {
         Carbon::setTestNow('2026-12-01');
@@ -570,10 +590,91 @@ class TicketSettingsTest extends TestCase
             ->assertSee('Nueva excepción');
     }
 
-    public function test_una_fecha_repetida_se_rechaza_sin_cambiar_la_configuracion(): void
+    public function test_dos_excepciones_del_mismo_dia_con_rutas_distintas_se_guardan(): void
     {
         $this->actingAs($this->admin);
+        [$ida, $refuerzo] = $this->makeTwoRoutes();
+        $date = today()->addMonth()->format('Y-m-d');
 
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => $date, 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
+                'b' => ['date' => $date, 'has_service' => '1', 'reason' => 'Refuerzo', 'route_ids' => [(string) $refuerzo->id]],
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame([
+            ['date' => $date, 'has_service' => false, 'reason' => null, 'route_ids' => [$ida->id]],
+            ['date' => $date, 'has_service' => true, 'reason' => 'Refuerzo', 'route_ids' => [$refuerzo->id]],
+        ], Setting::serviceExceptions());
+        $this->assertFalse(\App\Support\ServiceDays::hasService($date, $ida->id));
+        $this->assertTrue(\App\Support\ServiceDays::hasService($date, $refuerzo->id));
+    }
+
+    public function test_la_misma_ruta_en_dos_excepciones_del_mismo_dia_se_rechaza(): void
+    {
+        $this->actingAs($this->admin);
+        [$ida, $refuerzo] = $this->makeTwoRoutes();
+        $date = today()->addMonth();
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => $date->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
+                'b' => ['date' => $date->format('Y-m-d'), 'has_service' => '1', 'reason' => null, 'route_ids' => [(string) $refuerzo->id, (string) $ida->id]],
+            ])
+            ->call('save')
+            ->assertHasFormErrors([
+                'service_exceptions.a.route_ids' => "Orán - Salta ya está en otra excepción del {$date->format('d/m/Y')}.",
+                'service_exceptions.b.route_ids' => "Orán - Salta ya está en otra excepción del {$date->format('d/m/Y')}.",
+            ])
+            ->assertHasNoFormErrors(['service_exceptions.a.date', 'service_exceptions.b.date']);
+
+        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_EXCEPTIONS]);
+    }
+
+    public function test_varias_rutas_repetidas_se_nombran_juntas(): void
+    {
+        $this->actingAs($this->admin);
+        [$ida, $refuerzo] = $this->makeTwoRoutes();
+        $date = today()->addMonth();
+        $both = [(string) $ida->id, (string) $refuerzo->id];
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => $date->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => $both],
+                'b' => ['date' => $date->format('Y-m-d'), 'has_service' => '1', 'reason' => null, 'route_ids' => $both],
+            ])
+            ->call('save')
+            ->assertHasFormErrors([
+                'service_exceptions.a.route_ids' => "Orán - Salta y Orán - Salta (Refuerzo) ya están en otra excepción del {$date->format('d/m/Y')}.",
+            ]);
+    }
+
+    public function test_una_excepcion_para_todas_las_rutas_con_otra_del_mismo_dia_se_rechaza(): void
+    {
+        $this->actingAs($this->admin);
+        [, $refuerzo] = $this->makeTwoRoutes();
+        $date = today()->addMonth()->format('Y-m-d');
+        $message = 'Una excepción para todas las rutas tiene que ser la única de su fecha. Elegí las rutas.';
+
+        Livewire::test(TicketSettings::class)
+            ->set('data.service_exceptions', [
+                'a' => ['date' => $date, 'has_service' => '0', 'reason' => 'Navidad', 'route_ids' => []],
+                'b' => ['date' => $date, 'has_service' => '1', 'reason' => null, 'route_ids' => [(string) $refuerzo->id]],
+            ])
+            ->call('save')
+            ->assertHasFormErrors([
+                'service_exceptions.a.date' => $message,
+                'service_exceptions.b.date' => $message,
+            ]);
+
+        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_EXCEPTIONS]);
+    }
+
+    public function test_dos_excepciones_para_todas_las_rutas_el_mismo_dia_se_rechazan(): void
+    {
+        $this->actingAs($this->admin);
         $date = today()->addMonth()->format('Y-m-d');
 
         Livewire::test(TicketSettings::class)
@@ -582,28 +683,41 @@ class TicketSettingsTest extends TestCase
                 'b' => ['date' => $date, 'has_service' => '1', 'reason' => null],
             ])
             ->call('save')
-            ->assertHasFormErrors(['service_exceptions.a.date' => 'Hay más de una excepción para la misma fecha.']);
+            ->assertHasFormErrors(['service_exceptions.a.date' => 'Una excepción para todas las rutas tiene que ser la única de su fecha. Elegí las rutas.']);
 
         $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_EXCEPTIONS]);
     }
 
-    public function test_una_fecha_repetida_con_rutas_distintas_tambien_se_rechaza(): void
+    public function test_la_misma_ruta_en_fechas_distintas_se_guarda(): void
     {
         $this->actingAs($this->admin);
-        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
-        $ida = Route::create(['name' => 'Orán - Salta', 'bus_id' => $bus->id, 'is_active' => true]);
-        $vuelta = Route::create(['name' => 'Salta - Orán', 'bus_id' => $bus->id, 'is_active' => true]);
-        $date = today()->addMonth()->format('Y-m-d');
+        [$ida] = $this->makeTwoRoutes();
 
         Livewire::test(TicketSettings::class)
             ->set('data.service_exceptions', [
-                'a' => ['date' => $date, 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
-                'b' => ['date' => $date, 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $vuelta->id]],
+                'a' => ['date' => today()->addMonth()->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
+                'b' => ['date' => today()->addMonth()->addDay()->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => [(string) $ida->id]],
+                'c' => ['date' => today()->addMonths(2)->format('Y-m-d'), 'has_service' => '0', 'reason' => null, 'route_ids' => []],
             ])
             ->call('save')
-            ->assertHasFormErrors(['service_exceptions.a.date' => 'Hay más de una excepción para la misma fecha.']);
+            ->assertHasNoFormErrors();
 
-        $this->assertDatabaseMissing('settings', ['key' => Setting::SERVICE_EXCEPTIONS]);
+        $this->assertCount(3, Setting::serviceExceptions());
+    }
+
+    /**
+     * Ruta normal y refuerzo del mismo sentido.
+     *
+     * @return array{0: Route, 1: Route}
+     */
+    private function makeTwoRoutes(): array
+    {
+        $bus = Bus::create(['name' => 'Linea R', 'plate' => 'RRR111', 'seat_count' => 4, 'floors' => 1]);
+
+        return [
+            Route::create(['name' => 'Orán - Salta', 'bus_id' => $bus->id, 'is_active' => true]),
+            Route::create(['name' => 'Orán - Salta (Refuerzo)', 'bus_id' => $bus->id, 'is_active' => true]),
+        ];
     }
 
     // ====================== Setting API ======================

@@ -54,7 +54,7 @@ El sistema SHALL permitir entre 1 y el límite configurado en "Pasajeros por ven
 - **THEN** la emisión se rechaza con "La cantidad de pasajeros debe ser entre 1 y 3" y no se crea ningún boleto
 
 ### Requirement: Colectivo obligatorio
-Toda venta MUST tener un colectivo seleccionado, también cuando algún tramo se vende sin fecha. El selector de colectivo MUST listar los colectivos regulares, es decir, sin incluir los de refuerzo de una línea, y los colectivos sin línea. Por defecto se preselecciona el primer colectivo por nombre. Cambiar el colectivo reinicia origen, destino, horario, viaje e ida y vuelta. El colectivo del boleto MUST ser el del horario elegido, que puede ser un colectivo de refuerzo de la línea del colectivo seleccionado.
+Toda venta MUST tener un colectivo seleccionado, también cuando algún tramo se vende sin fecha. El selector de colectivo MUST listar los colectivos regulares, es decir, sin incluir los de refuerzo de una línea, y los colectivos sin línea. MUST ordenarlos por fecha de creación, del más viejo al más nuevo, y por defecto se preselecciona el primero. Cambiar el colectivo reinicia origen, destino, horario, viaje e ida y vuelta. El colectivo del boleto MUST ser el del horario elegido, que puede ser un colectivo de refuerzo de la línea del colectivo seleccionado.
 
 #### Scenario: Emisión sin colectivo
 - **WHEN** llega una emisión sin colectivo, aunque los tramos vayan sin fecha
@@ -63,6 +63,11 @@ Toda venta MUST tener un colectivo seleccionado, también cuando algún tramo se
 #### Scenario: Selector sin refuerzos
 - **WHEN** el vendedor abre el selector de colectivo y la línea tiene un regular y un refuerzo
 - **THEN** el selector no muestra el refuerzo
+
+#### Scenario: Colectivo nuevo al final
+- **GIVEN** existen "Interno 500" y, creado después, "Interno 300"
+- **WHEN** el vendedor abre una venta nueva
+- **THEN** el selector lista "Interno 500" y después "Interno 300", con "Interno 500" preseleccionado
 
 ### Requirement: Horarios ofrecidos para el tramo de ida
 El sistema SHALL ofrecer como horarios de ida solo los activos de rutas activas de todos los colectivos de la línea del colectivo elegido (incluido el propio colectivo) en los que origen y destino forman un tramo válido de la ruta. Cada opción MUST mostrar el nombre del colectivo al que pertenece el horario. MUST excluir los bloqueados por el corte de venta y ordenarlos por nombre en orden natural. Si hay un único horario posible, queda preseleccionado.
@@ -477,7 +482,7 @@ Con el parámetro "Selectores de origen y destino detallados" apagado, que es su
 - **THEN** Origen y Destino se muestran en el estilo simple
 
 ### Requirement: Selectores de origen y destino detallados
-Con el parámetro "Selectores de origen y destino detallados" prendido, Origen y Destino SHALL ser selects con buscador cuando tienen más de 10 opciones, y mostrar cada parada con su posición en la ruta ("3 · Tolosa"). Los destinos MUST agruparse por sentido, con el encabezado "Hacia" y la última parada de la ruta. En Destino el umbral MUST contar las paradas de todos los grupos, no la cantidad de grupos.
+Con el parámetro "Selectores de origen y destino detallados" prendido, Origen y Destino SHALL ser selects con buscador cuando tienen más de 10 opciones, y mostrar cada parada con su posición en la ruta ("3 · Tolosa"), contando solo las paradas no eliminadas. Los destinos MUST agruparse por sentido, con el encabezado "Hacia" y la última parada de la ruta. En Destino el umbral MUST contar las paradas de todos los grupos, no la cantidad de grupos.
 
 #### Scenario: Destino agrupado por sentido
 - **GIVEN** el parámetro prendido y una línea con las rutas Orán → Pichanal → Salta y Salta → Pichanal → Orán
@@ -508,6 +513,11 @@ Con el parámetro "Selectores de origen y destino detallados" prendido, Origen y
 - **GIVEN** el parámetro prendido y un origen con 5 destinos en cada sentido
 - **WHEN** el vendedor abre Destino
 - **THEN** el select no ofrece buscador
+
+#### Scenario: Ruta con una parada eliminada en el medio
+- **GIVEN** el parámetro prendido y una ruta Orán → Pichanal → Güemes → Salta a la que se le eliminó Pichanal
+- **WHEN** el vendedor elige "Orán" como origen y abre Destino
+- **THEN** ve "2 · Güemes" y "3 · Salta", sin saltos en la numeración
 
 ### Requirement: Mismas opciones válidas en los dos estilos
 El parámetro de los selectores SHALL cambiar solo la presentación. En los dos estilos, Origen y Destino MUST ofrecer las mismas localidades: las paradas de las rutas activas de todos los colectivos de la línea del colectivo elegido, sin localidades inactivas y, en Destino, solo paradas posteriores al origen. La preselección del horario único MUST funcionar igual.

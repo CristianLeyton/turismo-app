@@ -345,7 +345,7 @@ class TicketForm
                                 Select::make('bus_id')
                                     ->label('Colectivo')
                                     ->options(fn (Get $get) => self::saleBusOptions($get('bus_id')))
-                                    ->default(fn () => Bus::query()->where('is_reinforcement', false)->orderBy('name')->value('id'))
+                                    ->default(fn () => array_key_first(self::saleBusOptions(null)))
                                     ->required()->selectablePlaceholder(false)
                                     ->suffixAction(self::stopsAndTimesModal())
                                     ->live()
@@ -2822,7 +2822,8 @@ class TicketForm
     }
 
     /**
-     * Opciones del selector Colectivo: los colectivos que no son refuerzo. Se
+     * Opciones del selector Colectivo: los colectivos que no son refuerzo, del
+     * más viejo al más nuevo (el primero es el valor por defecto). Se
      * conserva el colectivo ya guardado aunque sea refuerzo, para que una venta
      * existente no quede sin valor al editarla.
      *
@@ -2838,7 +2839,8 @@ class TicketForm
                     $query->orWhere('id', $currentBusId);
                 }
             })
-            ->orderBy('name')
+            ->orderBy('created_at')
+            ->orderBy('id')
             ->pluck('name', 'id')
             ->all();
     }
@@ -2964,20 +2966,19 @@ class TicketForm
         foreach ($rows as $row) {
             $routeId = (int) $row->route_id;
 
-            // [etiqueta del grupo, stop_order de la primera parada] por ruta.
+            // [etiqueta del grupo, posición de cada localidad] por ruta. No se
+            // usa stop_order: tiene huecos si se eliminaron paradas.
             if (! array_key_exists($routeId, $routeMeta)) {
                 $route = Route::query()->with('stops.location')->find($routeId);
                 $routeMeta[$routeId] = [
                     $route !== null ? self::routeGroupLabel($route) : 'Ruta',
-                    (int) ($route?->stops->min('stop_order') ?? 0),
+                    $route?->stops->pluck('location_id')->flip()->all() ?? [],
                 ];
             }
-            [$groupLabel, $firstStopOrder] = $routeMeta[$routeId];
-
-            $position = (int) $row->stop_order - $firstStopOrder + 1;
+            [$groupLabel, $positions] = $routeMeta[$routeId];
 
             $groups[$groupLabel][(int) $row->location_id] ??= self::stopOptionLabel(
-                $position,
+                $positions[(int) $row->location_id] + 1,
                 (string) $row->name,
             );
         }

@@ -122,6 +122,37 @@ class LineaSaleSearchTest extends TestCase
         $this->assertArrayHasKey($this->regular->id, $options);
     }
 
+    public function test_el_selector_de_colectivo_sigue_la_fecha_de_creacion_y_no_el_nombre(): void
+    {
+        $viejo = Bus::create(['name' => 'Zeta', 'plate' => 'CCC333', 'seat_count' => 10, 'floors' => 1]);
+        $viejo->forceFill(['created_at' => now()->subYear()])->save();
+        $nuevo = Bus::create(['name' => 'Alfa', 'plate' => 'DDD444', 'seat_count' => 10, 'floors' => 1]);
+        $nuevo->forceFill(['created_at' => now()->addMinute()])->save();
+
+        $this->assertSame(
+            [$viejo->id, $this->regular->id, $nuevo->id],
+            array_keys($this->callPrivate('saleBusOptions', null)),
+        );
+    }
+
+    public function test_con_la_misma_fecha_de_creacion_el_selector_sigue_el_orden_de_carga(): void
+    {
+        $nuevo = Bus::create(['name' => 'Alfa', 'plate' => 'DDD444', 'seat_count' => 10, 'floors' => 1]);
+        Bus::query()->update(['created_at' => now()]);
+
+        $this->assertSame([$this->regular->id, $nuevo->id], array_keys($this->callPrivate('saleBusOptions', null)));
+    }
+
+    public function test_la_venta_preselecciona_el_colectivo_mas_viejo_que_no_es_refuerzo(): void
+    {
+        $this->actingAs(User::factory()->create(['is_admin' => true]));
+        $this->refuerzo->forceFill(['created_at' => now()->subYear()])->save();
+        $nuevo = Bus::create(['name' => 'Alfa', 'plate' => 'DDD444', 'seat_count' => 10, 'floors' => 1]);
+        $nuevo->forceFill(['created_at' => now()->addMinute()])->save();
+
+        Livewire::test(CreateTicket::class)->assertSet('data.bus_id', $this->regular->id);
+    }
+
     public function test_el_origen_muestra_las_paradas_de_la_linea_sin_repetirlas(): void
     {
         $options = $this->callPrivate('originOptions', $this->regular->id, true);
@@ -166,6 +197,24 @@ class LineaSaleSearchTest extends TestCase
                 $this->salta->id => '3 · Salta',
             ],
         ], $options);
+    }
+
+    public function test_una_parada_eliminada_en_el_medio_no_deja_saltos_en_la_numeracion(): void
+    {
+        $guemes = Location::create(['name' => 'Güemes', 'is_active' => true]);
+        $suelto = Bus::create(['name' => 'Suelto', 'plate' => 'CCC333', 'seat_count' => 10, 'floors' => 1]);
+        $route = $this->createRoute($suelto, 'Oran - Salta', [$this->oran, $this->pichanal, $guemes, $this->salta]);
+        $route->stops()->where('location_id', $this->pichanal->id)->first()->delete();
+
+        $this->assertSame([
+            'Hacia Salta' => [$guemes->id => '2 · Güemes', $this->salta->id => '3 · Salta'],
+        ], $this->callPrivate('destinationOptions', $suelto->id, $this->oran->id, true));
+
+        $this->assertSame([
+            $this->oran->id => '1 · Orán',
+            $guemes->id => '2 · Güemes',
+            $this->salta->id => '3 · Salta',
+        ], $this->callPrivate('originOptions', $suelto->id, true));
     }
 
     public function test_el_refuerzo_no_duplica_destinos_en_el_grupo_de_su_sentido(): void

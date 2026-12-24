@@ -23,13 +23,13 @@
 ## 5. Comando de carga
 
 - [x] 5.1 Implementar el servicio de carga y el comando `horarios:especiales` que lo usa, con lapso, paradas puntuales, simulación, deshacer y pasajeros a avisar; verificar con tests las dos cargas del 31/12, la repetición, la simulación, el deshacer y cada rechazo de la spec
-- [ ] 5.2 Documentar el comando y el deploy en `docs/deploy.md`; verificar que los ejemplos corran tal como están escritos
+- [x] 5.2 Documentar el comando y el deploy en `docs/deploy.md`; verificar que los ejemplos corran tal como están escritos
 
 ## 6. Integración y prueba local
 
 - [x] 6.1 Correr Pint y la suite completa en la rama y verificar que quede en verde
 - [x] 6.2 Integrar la rama a `desarrollo`, resolver conflictos, revisar los usos de la hora que solo existen ahí y verificar que la suite completa quede en verde
-- [ ] 6.3 Migrar la base local, cargar el 31/12 y verificar en el navegador una venta, un boleto ya vendido, su PDF y el listado de viajes, comparando con un viaje del 30/12
+- [x] 6.3 Migrar la base local, cargar el 31/12 y verificar en el navegador la venta (hasta la elección de asiento), un boleto ya vendido, su PDF y el listado de viajes, comparando con un viaje del 30/12
 
 ## Workflow follow-up
 

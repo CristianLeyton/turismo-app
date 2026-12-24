@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Observers\UserObserver;
 use App\Policies\ClientPolicy;
 use App\Support\Permissions;
+use App\Support\SpecialTimes;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -17,7 +18,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->scoped(SpecialTimes::class);
     }
 
     /**

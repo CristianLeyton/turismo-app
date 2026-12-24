@@ -792,7 +792,7 @@ class TicketRescheduleForm
      * para boletos viejos se mantiene el comportamiento anterior (cualquier
      * horario que cubra el segmento, sin forzar el bus). Con una fecha, sin
      * el permiso de días sin servicio, no se ofrecen horarios de rutas sin
-     * servicio ese día.
+     * servicio ese día y las horas son las de esa fecha.
      */
     private static function scheduleOptions(int $originId, int $destinationId, ?Ticket $ticket = null, mixed $date = null): array
     {
@@ -805,6 +805,7 @@ class TicketRescheduleForm
             ->when(filled($ticket?->bus_id), fn ($q) => $q->whereHas('route', fn ($r) => $r->whereIn('bus_id', Bus::idsInSameLineAs($ticket->bus_id))))
             ->with(['route.stops', 'route.bus'])
             ->get()
+            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($date))
             ->filter(fn (Schedule $schedule) => $schedule->route->isValidSegment($originId, $destinationId))
             ->filter(fn (Schedule $schedule) => ! $filterByService || ServiceDays::hasService($date, (int) $schedule->route_id))
             ->sortBy(fn (Schedule $schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE)

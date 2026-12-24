@@ -37,6 +37,10 @@ class TripTimesService
     {
         $route = $trip?->route ?? $schedule?->route;
 
+        if ($schedule && $trip?->trip_date) {
+            $schedule = $schedule->forDate($trip->trip_date);
+        }
+
         return [
             'departure' => $route && $schedule && filled($boardingLocationId)
                 ? $route->getDepartureTimeForStop((int) $boardingLocationId, $schedule)

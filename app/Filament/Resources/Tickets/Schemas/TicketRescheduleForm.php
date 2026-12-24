@@ -169,6 +169,7 @@ class TicketRescheduleForm
                                     (int) $ticket->origin_location_id,
                                     (int) $ticket->destination_location_id,
                                     $ticket,
+                                    $get('date'),
                                 );
                             })
                             ->afterStateUpdated(function (Set $set, Get $get, LivewireComponent $livewire, $state) {
@@ -311,6 +312,7 @@ class TicketRescheduleForm
                                     (int) $ticket->destination_location_id,
                                     (int) $ticket->origin_location_id,
                                     $ticket,
+                                    $get('return_date'),
                                 );
                             })
                             ->afterStateUpdated(function (Set $set, Get $get, LivewireComponent $livewire, $state) {
@@ -586,9 +588,10 @@ class TicketRescheduleForm
      * guardado (venta con colectivo obligatorio) se ofrecen horarios de todos
      * los colectivos de su línea, con el nombre del colectivo en la etiqueta;
      * para boletos viejos se mantiene el comportamiento anterior (cualquier
-     * horario que cubra el segmento, sin forzar el bus).
+     * horario que cubra el segmento, sin forzar el bus). Las horas son las de
+     * la fecha elegida.
      */
-    private static function scheduleOptions(int $originId, int $destinationId, ?Ticket $ticket = null): array
+    private static function scheduleOptions(int $originId, int $destinationId, ?Ticket $ticket = null, mixed $date = null): array
     {
         return Schedule::query()
             ->bookable()
@@ -597,6 +600,7 @@ class TicketRescheduleForm
             ->when(filled($ticket?->bus_id), fn ($q) => $q->whereHas('route', fn ($r) => $r->whereIn('bus_id', Bus::idsInSameLineAs($ticket->bus_id))))
             ->with(['route.stops', 'route.bus'])
             ->get()
+            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($date))
             ->filter(fn (Schedule $schedule) => $schedule->route->isValidSegment($originId, $destinationId))
             ->sortBy(fn (Schedule $schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE)
             ->mapWithKeys(fn (Schedule $schedule) => [

@@ -571,6 +571,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('origin_location_id')))
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('departure_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 if (
                                                     ! $schedule->route->isValidSegment(
@@ -609,6 +610,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->with('route.bus')
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('departure_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 // Validar que el segmento origen-destino sea válido para esta ruta
                                                 if (
@@ -653,6 +655,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('origin_location_id')))
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('departure_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 if (
                                                     ! $schedule->route->isValidSegment(
@@ -673,7 +676,7 @@ class TicketForm
                                         // Si se seleccionó un horario cuya salida ya pasó, mostrar advertencia
                                         if ($get('schedule_id') && $departureDate) {
                                             $departure = is_string($departureDate) ? Carbon::parse($departureDate) : $departureDate;
-                                            $schedule = Schedule::find($get('schedule_id'));
+                                            $schedule = Schedule::find($get('schedule_id'))?->forDate($departureDate);
                                             if ($schedule?->departure_time) {
                                                 $departureDateTime = $departure->copy()->setTimeFromTimeString($schedule->departure_time->format('H:i:s'));
                                                 if ($departureDateTime->lte($now)) {
@@ -1041,7 +1044,7 @@ class TicketForm
                                         $departureSchedule = null;
                                         $departureTime = null;
                                         if ($departureScheduleId) {
-                                            $departureSchedule = Schedule::find($departureScheduleId);
+                                            $departureSchedule = Schedule::find($departureScheduleId)?->forDate($departureDate);
                                             if ($departureSchedule && $departureSchedule->departure_time) {
                                                 $departureTime = $departureSchedule->departure_time;
                                             }
@@ -1061,6 +1064,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('origin_location_id')))
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('return_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 return $schedule->route->isValidSegment(
                                                     $get('destination_location_id'),
@@ -1112,7 +1116,7 @@ class TicketForm
                                         $departureSchedule = null;
                                         $departureTime = null;
                                         if ($departureScheduleId) {
-                                            $departureSchedule = Schedule::find($departureScheduleId);
+                                            $departureSchedule = Schedule::find($departureScheduleId)?->forDate($departureDate);
                                             if ($departureSchedule && $departureSchedule->departure_time) {
                                                 $departureTime = $departureSchedule->departure_time;
                                             }
@@ -1132,6 +1136,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('origin_location_id')))
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('return_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 return $schedule->route->isValidSegment(
                                                     $get('destination_location_id'),
@@ -1178,7 +1183,7 @@ class TicketForm
                                         $departureSchedule = null;
                                         $departureTime = null;
                                         if ($departureScheduleId) {
-                                            $departureSchedule = Schedule::find($departureScheduleId);
+                                            $departureSchedule = Schedule::find($departureScheduleId)?->forDate($departureDate);
                                             if ($departureSchedule && $departureSchedule->departure_time) {
                                                 $departureTime = $departureSchedule->departure_time;
                                             }
@@ -1198,6 +1203,7 @@ class TicketForm
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('destination_location_id')))
                                             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $get('origin_location_id')))
                                             ->get()
+                                            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($get('return_date')))
                                             ->filter(function ($schedule) use ($get) {
                                                 return $schedule->route->isValidSegment(
                                                     $get('destination_location_id'),
@@ -2751,7 +2757,7 @@ class TicketForm
                     $dateVuelta = is_string($date) ? Carbon::parse($date) : $date;
 
                     if ($dateIda->format('Y-m-d') === $dateVuelta->format('Y-m-d')) {
-                        $afterDepartureTime = Schedule::find($get('schedule_id'))?->departure_time;
+                        $afterDepartureTime = Schedule::find($get('schedule_id'))?->forDate($idaDate)?->departure_time;
                     }
                 }
             }
@@ -2772,6 +2778,7 @@ class TicketForm
             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $fromLocationId))
             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $toLocationId))
             ->get()
+            ->map(fn (Schedule $schedule): Schedule => $schedule->forDate($date))
             ->filter(fn ($schedule) => $schedule->route->isValidSegment(
                 (int) $fromLocationId,
                 (int) $toLocationId,

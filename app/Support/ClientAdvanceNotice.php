@@ -51,11 +51,11 @@ class ClientAdvanceNotice
 
     /**
      * Momento en que sale el servicio ese día: la fecha con la hora de salida
-     * del horario.
+     * del horario, o la hora especial de esa fecha.
      */
     public static function departureAt(Schedule $schedule, CarbonInterface|string $date): Carbon
     {
-        $time = $schedule->departure_time;
+        $time = $schedule->forDate($date)->departure_time;
 
         return Carbon::parse($date)->startOfDay()->setTime((int) $time->format('H'), (int) $time->format('i'));
     }

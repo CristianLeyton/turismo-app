@@ -76,7 +76,7 @@ class ClientTicketAssignForm
     private static function summary(Ticket $ticket, Get $get): array
     {
         $date = $get('date');
-        $schedule = filled($get('schedule_id')) ? Schedule::query()->find((int) $get('schedule_id')) : null;
+        $schedule = filled($get('schedule_id')) ? Schedule::query()->find((int) $get('schedule_id'))?->forDate($date) : null;
         $seatIds = array_values(array_filter((array) $get('seat_ids')));
         $seat = $seatIds !== [] ? Seat::query()->find((int) $seatIds[0]) : null;
 
@@ -307,6 +307,7 @@ class ClientTicketAssignForm
             ->whereHas('route.stops', fn ($q) => $q->where('location_id', $destinationId))
             ->with('route.stops')
             ->get()
+            ->map(fn (\App\Models\Schedule $schedule): \App\Models\Schedule => $schedule->forDate($date))
             ->filter(fn ($schedule) => $schedule->route->isValidSegment($originId, $destinationId))
             ->filter(fn (\App\Models\Schedule $schedule) => blank($date) || ClientAdvanceNotice::allows($schedule, $date))
             ->sortBy(fn (\App\Models\Schedule $schedule) => $schedule->display_name, SORT_NATURAL | SORT_FLAG_CASE)

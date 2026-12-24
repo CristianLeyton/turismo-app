@@ -49,7 +49,8 @@ class RouteStop extends Model
     }
 
     /**
-     * Obtener la hora de salida de esta parada para un horario dado.
+     * Obtener la hora de salida de esta parada para un horario dado. Si el
+     * horario viene de Schedule::forDate(), manda la hora especial del día.
      * hora_salida_parada = schedule.departure_time + departure_offset_minutes
      */
     public function getDepartureTimeForSchedule(Schedule $schedule): ?Carbon
@@ -58,9 +59,13 @@ class RouteStop extends Model
             return null;
         }
 
+        if ($specialTime = $schedule->specialTimeFor($this->location_id)) {
+            return $specialTime;
+        }
+
         $offset = $this->departure_offset_minutes ?? 0;
 
-        return $schedule->departure_time->copy()->addMinutes($offset);
+        return $schedule->habitualDepartureTime()->copy()->addMinutes($offset);
     }
 
     /**
@@ -74,6 +79,10 @@ class RouteStop extends Model
             return null;
         }
 
+        if ($specialTime = $schedule->specialTimeFor($this->location_id)) {
+            return $specialTime;
+        }
+
         $offset = $this->arrival_offset_minutes;
 
         if ($offset === null) {
@@ -83,6 +92,6 @@ class RouteStop extends Model
             $offset = $this->departure_offset_minutes ?? 0;
         }
 
-        return $schedule->departure_time?->copy()->addMinutes($offset);
+        return $schedule->habitualDepartureTime()?->copy()->addMinutes($offset);
     }
 }

@@ -75,6 +75,22 @@ class Trip extends Model
         return $this->belongsTo(Schedule::class);
     }
 
+    /**
+     * Horario del viaje con las horas especiales de su fecha, si las tiene.
+     * Así todo lo que muestra o usa la hora de un viaje toma la correcta. No es
+     * un accessor porque Filament dejaría de ver `schedule` como relación.
+     *
+     * @param  string  $key
+     */
+    public function getRelationValue($key): mixed
+    {
+        $value = parent::getRelationValue($key);
+
+        return $key === 'schedule' && $value instanceof Schedule
+            ? $value->forDate($this->trip_date)
+            : $value;
+    }
+
     public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);

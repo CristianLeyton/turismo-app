@@ -131,6 +131,7 @@ class SaleCutoff
         }
 
         // 2) Salida + horas ya vencida (mismo cálculo que el viaje resuelto).
+        $schedule = $schedule->forDate($date);
         $time = $schedule->route
             ? $schedule->route->getDepartureTimeForStop((int) $boardingLocationId, $schedule)
             : $schedule->departure_time;

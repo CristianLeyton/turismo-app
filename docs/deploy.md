@@ -86,3 +86,27 @@ Si no cambió nada de la tabla, ese paso se puede saltear.
       defecto, p. ej. `tickets.edit`): otorgarla desde la matriz de Roles y
       configurar su setting si tiene (p. ej. "Pedir contraseña al editar
       boletos" en Configuración).
+
+## 6. Cambiar las horas de un servicio en una fecha
+
+Para un feriado o una víspera: cambia las horas de un horario **solo ese día**.
+No toca las horas habituales ni los boletos; los ya vendidos muestran la hora
+nueva al volver a abrirlos. El segundo argumento es el id del horario, y las
+horas se calculan siempre desde las habituales (repetirlo no las corre dos
+veces).
+
+```bash
+# 1. Simular: muestra las horas de antes y de después y los pasajeros a avisar.
+php artisan horarios:especiales 2026-12-31 6 --minutos=-150 --parada="Gral. Güemes=14:45" --simular
+
+# 2. Si está bien, el mismo comando sin --simular.
+php artisan horarios:especiales 2026-12-31 6 --minutos=-150 --parada="Gral. Güemes=14:45"
+
+# Volver a las horas habituales.
+php artisan horarios:especiales 2026-12-31 6 --deshacer
+```
+
+En Hostinger, con `/opt/alt/php84/usr/bin/php`. Los boletos impresos y los PDF ya
+descargados conservan la hora vieja: hay que avisar a los pasajeros del listado.
+Necesita la migración `create_schedule_special_times_table`: sin la tabla, los
+viajes y la venta fallan, así que el deploy va con `php artisan down` hasta migrar.

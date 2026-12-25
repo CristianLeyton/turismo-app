@@ -314,7 +314,9 @@ class SpecialTimeForm
 
     private static function hasNoService(Get $get): bool
     {
-        return filled($get('date')) && self::schedule($get) !== null && ! ServiceDays::hasService((string) $get('date'));
+        $schedule = self::schedule($get);
+
+        return $schedule !== null && filled($get('date')) && ! ServiceDays::hasService((string) $get('date'), (int) $schedule->route_id);
     }
 
     private static function alreadyLoaded(Get $get): bool

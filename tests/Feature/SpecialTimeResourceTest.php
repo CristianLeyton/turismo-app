@@ -214,6 +214,14 @@ class SpecialTimeResourceTest extends TestCase
         $this->assertSame('16:00', $this->currentTimes(self::DATE)['Salta']);
     }
 
+    public function test_el_aviso_de_dia_sin_servicio_usa_los_dias_de_la_ruta(): void
+    {
+        Setting::set(Setting::ROUTE_WEEKDAYS, json_encode([['route_id' => $this->tartagal->route_id, 'weekdays' => [1]]]));
+        Setting::flushCache();
+
+        $this->openLoad()->assertMountedActionModalSee('Ese día no hay servicio');
+    }
+
     // ====================== Errores ======================
 
     public function test_horas_fuera_de_orden_marcan_la_parada_y_conservan_lo_escrito(): void

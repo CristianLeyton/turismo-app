@@ -126,6 +126,7 @@ class SpecialTimeForm
     public static function passengersEntry(ScheduleSpecialTime $record): RepeatableEntry
     {
         return RepeatableEntry::make('passengers')
+            ->label('Pasajeros a avisar')
             ->hiddenLabel()
             ->state(self::passengers($record)->all())
             ->placeholder('No hay pasajeros a avisar: ese viaje no tiene boletos vendidos.')
@@ -137,13 +138,14 @@ class SpecialTimeForm
                 TableColumn::make('Hora nueva'),
                 TableColumn::make('Vendió'),
             ])
+            // En celular la tabla se apila y cada dato muestra su propio rótulo.
             ->schema([
-                TextEntry::make('ticket')->badge()->color('gray'),
-                TextEntry::make('passenger'),
-                TextEntry::make('phone')->placeholder('Sin teléfono'),
-                TextEntry::make('stop'),
-                TextEntry::make('time')->badge()->color('info'),
-                TextEntry::make('seller')->placeholder('—'),
+                TextEntry::make('ticket')->label('Boleto')->badge()->color('gray'),
+                TextEntry::make('passenger')->label('Pasajero'),
+                TextEntry::make('phone')->label('Teléfono')->placeholder('Sin teléfono'),
+                TextEntry::make('stop')->label('Sube en'),
+                TextEntry::make('time')->label('Hora nueva')->badge()->color('info'),
+                TextEntry::make('seller')->label('Vendió')->placeholder('—'),
             ]);
     }
 
@@ -292,9 +294,9 @@ class SpecialTimeForm
                 TableColumn::make('Ese día'),
             ])
             ->schema([
-                TextEntry::make('name'),
-                TextEntry::make('before')->badge()->color('gray'),
-                TextEntry::make('after')->badge()->color('info'),
+                TextEntry::make('name')->label('Parada'),
+                TextEntry::make('before')->label('Habitual')->badge()->color('gray'),
+                TextEntry::make('after')->label('Ese día')->badge()->color('info'),
             ]);
     }
 

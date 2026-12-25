@@ -33,66 +33,82 @@ class ScheduleSpecialTimesService
      */
     public function plan(Schedule $schedule, CarbonInterface|string $date, int $shiftMinutes = 0, array $fixedTimes = []): Collection
     {
-        if (Carbon::parse($date)->startOfDay()->lt(today())) {
-            throw new InvalidArgumentException('La fecha es anterior a hoy.');
-        }
+        $this->ensureNotPast($date);
 
         if ($shiftMinutes === 0 && $fixedTimes === []) {
             throw new InvalidArgumentException('Indicá cuántos minutos se corre el recorrido o la hora de alguna parada.');
         }
 
         $schedule = $schedule->forDate(null);
-        $stops = $schedule->route?->stops()->with('location')->get()->unique('location_id')->values() ?? collect();
+        $stops = $this->routeStops($schedule);
 
-        if ($stops->isEmpty()) {
-            throw new InvalidArgumentException('El horario no tiene paradas.');
+        return $this->rows($schedule, $stops, $this->fixedMinutesByLocation($stops, $fixedTimes), $shiftMinutes);
+    }
+
+    /**
+     * Horas que quedarían en la fecha si cada parada sale a la hora indicada.
+     * Valida todo el recorrido y devuelve solo las paradas que cambian: las
+     * demás tienen que seguir con la habitual, sin quedar como especiales.
+     *
+     * @param  array<int, string|null>  $times  Localidad => hora H:i.
+     * @return Collection<int, array{location_id: int, name: string, before: string, after: string}>
+     */
+    public function planFromTimes(Schedule $schedule, CarbonInterface|string $date, array $times): Collection
+    {
+        $this->ensureNotPast($date);
+
+        $schedule = $schedule->forDate(null);
+        $stops = $this->routeStops($schedule);
+        $minutes = [];
+
+        foreach ($stops as $stop) {
+            if (filled($times[$stop->location_id] ?? null)) {
+                $minutes[(int) $stop->location_id] = $this->parseTime((string) $times[$stop->location_id], (string) $stop->location?->name);
+            }
         }
 
-        $fixedMinutes = $this->fixedMinutesByLocation($stops, $fixedTimes);
-        $previous = null;
+        $changes = $this->rows($schedule, $stops, $minutes)
+            ->filter(fn (array $row): bool => $row['before'] !== $row['after'])
+            ->values();
 
-        return $stops->map(function (RouteStop $stop, int $index) use ($schedule, $stops, $shiftMinutes, $fixedMinutes, &$previous): array {
-            $name = $stop->location?->name ?? 'Parada '.($index + 1);
-            $before = $this->habitualMinutes($schedule, $stop, $index === $stops->count() - 1);
-            $day = intdiv($before, self::MINUTES_PER_DAY);
+        if ($changes->isEmpty()) {
+            throw new InvalidArgumentException('Todas las horas son las habituales. Cambiá la hora de alguna parada.');
+        }
 
-            $after = array_key_exists($stop->location_id, $fixedMinutes)
-                ? $day * self::MINUTES_PER_DAY + $fixedMinutes[$stop->location_id]
-                : $before + $shiftMinutes;
+        return $changes;
+    }
 
-            $newDay = (int) floor($after / self::MINUTES_PER_DAY);
+    /**
+     * Paradas del horario con su hora habitual y la que rige en la fecha.
+     *
+     * `ticket_arrival` es la llegada que muestra el boleto cuando no coincide
+     * con la hora calculada de la última parada, o null.
+     *
+     * @return Collection<int, array{location_id: int, name: string, habitual: string, current: string, ticket_arrival: ?string}>
+     */
+    public function stops(Schedule $schedule, CarbonInterface|string|null $date = null): Collection
+    {
+        $schedule = $schedule->forDate(null);
+        $dated = $schedule->forDate($date);
+        $stops = $this->routeStops($schedule);
 
-            if ($newDay !== $day) {
-                throw new InvalidArgumentException(sprintf(
-                    '%s pasaría al día %s: una hora especial no puede cambiar de día.',
-                    $name,
-                    $newDay < $day ? 'anterior' : 'siguiente',
-                ));
-            }
-
-            if ($previous !== null && $after <= $previous['minutes']) {
-                throw new InvalidArgumentException(sprintf(
-                    '%s (%s) tiene que ser posterior a %s (%s).',
-                    $name,
-                    $this->format($after),
-                    $previous['name'],
-                    $this->format($previous['minutes']),
-                ));
-            }
-
-            $previous = ['name' => $name, 'minutes' => $after];
+        return $stops->map(function (RouteStop $stop, int $index) use ($schedule, $dated, $stops): array {
+            $isLast = $index === $stops->count() - 1;
+            $habitual = $this->format($this->habitualMinutes($schedule, $stop, $isLast));
+            $ticketArrival = $isLast ? $stop->getArrivalTimeForSchedule($schedule)?->format('H:i') : null;
 
             return [
                 'location_id' => (int) $stop->location_id,
-                'name' => $name,
-                'before' => $this->format($before),
-                'after' => $this->format($after),
+                'name' => $stop->location?->name ?? 'Parada '.($index + 1),
+                'habitual' => $habitual,
+                'current' => $dated->specialTimeFor((int) $stop->location_id)?->format('H:i') ?? $habitual,
+                'ticket_arrival' => $ticketArrival === $habitual ? null : $ticketArrival,
             ];
         });
     }
 
     /**
-     * Guarda las horas de plan() y reemplaza las que hubiera para esa fecha.
+     * Guarda las horas de plan() o planFromTimes() y reemplaza las que hubiera para esa fecha.
      *
      * @param  Collection<int, array{location_id: int, name: string, before: string, after: string}>  $plan
      */
@@ -137,9 +153,82 @@ class ScheduleSpecialTimesService
             ->whereHas('trip', fn ($trip) => $trip
                 ->where('schedule_id', $schedule->getKey())
                 ->whereDate('trip_date', Carbon::parse($date)->format('Y-m-d')))
-            ->with(['passenger', 'origin', 'destination'])
+            ->with(['passenger', 'origin', 'destination', 'sale.user'])
             ->orderBy('id')
             ->get();
+    }
+
+    private function ensureNotPast(CarbonInterface|string $date): void
+    {
+        if (Carbon::parse($date)->startOfDay()->lt(today())) {
+            throw new InvalidArgumentException('La fecha es anterior a hoy.');
+        }
+    }
+
+    /**
+     * @return Collection<int, RouteStop>
+     */
+    private function routeStops(Schedule $schedule): Collection
+    {
+        $stops = $schedule->route?->stops()->with('location')->get()->unique('location_id')->values() ?? collect();
+
+        if ($stops->isEmpty()) {
+            throw new InvalidArgumentException('El horario no tiene paradas.');
+        }
+
+        return $stops;
+    }
+
+    /**
+     * Hora de antes y de después de cada parada. Rechaza las que cambian de
+     * día y las que no avanzan respecto de la parada anterior.
+     *
+     * @param  Collection<int, RouteStop>  $stops
+     * @param  array<int, int>  $fixedMinutes  Localidad => minutos desde las 00:00.
+     * @return Collection<int, array{location_id: int, name: string, before: string, after: string}>
+     */
+    private function rows(Schedule $schedule, Collection $stops, array $fixedMinutes, int $shiftMinutes = 0): Collection
+    {
+        $previous = null;
+
+        return $stops->map(function (RouteStop $stop, int $index) use ($schedule, $stops, $shiftMinutes, $fixedMinutes, &$previous): array {
+            $name = $stop->location?->name ?? 'Parada '.($index + 1);
+            $before = $this->habitualMinutes($schedule, $stop, $index === $stops->count() - 1);
+            $day = intdiv($before, self::MINUTES_PER_DAY);
+
+            $after = array_key_exists($stop->location_id, $fixedMinutes)
+                ? $day * self::MINUTES_PER_DAY + $fixedMinutes[$stop->location_id]
+                : $before + $shiftMinutes;
+
+            $newDay = (int) floor($after / self::MINUTES_PER_DAY);
+
+            if ($newDay !== $day) {
+                throw new InvalidArgumentException(sprintf(
+                    '%s pasaría al día %s: una hora especial no puede cambiar de día.',
+                    $name,
+                    $newDay < $day ? 'anterior' : 'siguiente',
+                ));
+            }
+
+            if ($previous !== null && $after <= $previous['minutes']) {
+                throw new InvalidArgumentException(sprintf(
+                    '%s (%s) tiene que ser posterior a %s (%s).',
+                    $name,
+                    $this->format($after),
+                    $previous['name'],
+                    $this->format($previous['minutes']),
+                ));
+            }
+
+            $previous = ['name' => $name, 'minutes' => $after];
+
+            return [
+                'location_id' => (int) $stop->location_id,
+                'name' => $name,
+                'before' => $this->format($before),
+                'after' => $this->format($after),
+            ];
+        });
     }
 
     /**
@@ -158,11 +247,7 @@ class ScheduleSpecialTimesService
                 throw new InvalidArgumentException("La parada \"{$name}\" no es de este recorrido.");
             }
 
-            if (! preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', $time, $parts)) {
-                throw new InvalidArgumentException("La hora \"{$time}\" de {$name} no es válida. Usá el formato HH:MM.");
-            }
-
-            $minutes[(int) $stop->location_id] = (int) $parts[1] * 60 + (int) $parts[2];
+            $minutes[(int) $stop->location_id] = $this->parseTime($time, (string) $name);
         }
 
         return $minutes;
@@ -183,6 +268,15 @@ class ScheduleSpecialTimesService
         }
 
         return $departure + (int) $offset;
+    }
+
+    private function parseTime(string $time, string $name): int
+    {
+        if (! preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', $time, $parts)) {
+            throw new InvalidArgumentException("La hora \"{$time}\" de {$name} no es válida. Usá el formato HH:MM.");
+        }
+
+        return (int) $parts[1] * 60 + (int) $parts[2];
     }
 
     private function minutesOfDay(CarbonInterface $time): int

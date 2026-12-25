@@ -14,7 +14,6 @@ use App\Services\ScheduleSpecialTimesService;
 use App\Support\Permissions;
 use Carbon\Carbon;
 use Filament\Actions\ActionGroup;
-use Filament\Actions\Testing\TestAction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
@@ -114,22 +113,22 @@ class SpecialTimeResourceTest extends TestCase
 
     // ====================== Carga ======================
 
-    public function test_adelantar_todo_y_corregir_una_parada(): void
+    public function test_cambiar_la_salida_mueve_las_demas_y_conserva_las_correcciones(): void
     {
-        $page = $this->openLoad()
-            ->fillForm(['hours' => 2, 'minutes' => 30])
-            ->callAction(TestAction::make('applyShift')->schemaComponent('horas.mover'));
+        $page = $this->setTime($this->openLoad(), 'Salta', '14:00');
+        $this->assertSame(['14:00', '14:50', '18:40', '19:10', '21:00'], $this->states($page));
 
-        $this->assertSame('14:00', $this->state($page, 'Salta'));
-        $this->assertSame('14:50', $this->state($page, 'Gral. Güemes'));
+        $this->setTime($page, 'Gral. Güemes', '14:45');
+        $this->assertSame(['14:00', '14:45', '18:40', '19:10', '21:00'], $this->states($page));
 
-        $page->callAction(TestAction::make('applyShift')->schemaComponent('horas.mover'));
-        $this->assertSame('14:00', $this->state($page, 'Salta'), 'Aplicar dos veces no corre las horas otra vez.');
+        $this->setTime($page, 'Salta', '14:30');
+        $this->assertSame(['14:30', '15:15', '19:10', '19:40', '21:30'], $this->states($page));
 
-        $page->fillForm(['times' => [$this->location('Gral. Güemes')->id => '14:45']])
-            ->callMountedAction()
-            ->assertHasNoFormErrors()
-            ->assertNotified('Horas especiales guardadas');
+        $this->setTime($page, 'Salta', null);
+        $this->setTime($page, 'Salta', '14:00');
+        $this->assertSame(['14:00', '14:45', '18:40', '19:10', '21:00'], $this->states($page));
+
+        $page->callMountedAction()->assertHasNoFormErrors()->assertNotified('Horas especiales guardadas');
 
         $this->assertSame(
             ['Salta' => '14:00', 'Gral. Güemes' => '14:45', 'Pichanal' => '18:40', 'Embarcación' => '19:10', 'Tartagal' => '21:00'],
@@ -138,13 +137,39 @@ class SpecialTimeResourceTest extends TestCase
         $this->assertSame('16:30', $this->currentTimes('2026-12-30')['Salta']);
     }
 
-    public function test_atrasar_todo_el_recorrido(): void
+    public function test_se_puede_cambiar_solo_la_salida(): void
     {
-        $page = $this->openLoad()
-            ->fillForm(['direction' => 'after', 'hours' => null, 'minutes' => 20])
-            ->callAction(TestAction::make('applyShift')->schemaComponent('horas.mover'));
+        $page = $this->setTime($this->openLoad(), 'Salta', '16:00');
+        $page->set('mountedActions.0.data.move_others', false);
+        $this->assertSame(['16:00', '17:20', '21:10', '21:40', '23:30'], $this->states($page));
 
-        $this->assertSame('16:50', $this->state($page, 'Salta'));
+        $this->setTime($page, 'Salta', '16:10');
+        $this->assertSame(['16:10', '17:20', '21:10', '21:40', '23:30'], $this->states($page));
+
+        $page->set('mountedActions.0.data.move_others', true);
+        $this->assertSame(['16:10', '17:00', '20:50', '21:20', '23:10'], $this->states($page));
+    }
+
+    public function test_al_editar_la_salida_se_conservan_las_correcciones_guardadas(): void
+    {
+        $service = app(ScheduleSpecialTimesService::class);
+        $service->save($this->tartagal, self::DATE, $service->plan($this->tartagal, self::DATE, -150, ['Gral. Güemes' => '14:45']));
+
+        $page = Livewire::test(ManageSpecialTimes::class)->mountTableAction('editTimes', $this->row($this->tartagal));
+        $this->setTime($page, 'Salta', '14:30');
+
+        $this->assertSame('15:15', $this->state($page, 'Gral. Güemes'));
+    }
+
+    public function test_avisa_si_ese_dia_no_hay_servicio(): void
+    {
+        $this->openLoad()->assertMountedActionModalDontSee('Ese día no hay servicio');
+
+        // El 25/12/2026 es viernes: se deja servicio solo los lunes.
+        Setting::set(Setting::SERVICE_WEEKDAYS, '[1]');
+        Setting::flushCache();
+
+        $this->openLoad()->assertMountedActionModalSee('Ese día no hay servicio');
     }
 
     public function test_cambiar_una_parada_no_toca_la_llegada_del_boleto(): void
@@ -191,32 +216,53 @@ class SpecialTimeResourceTest extends TestCase
 
     // ====================== Errores ======================
 
-    public function test_horas_fuera_de_orden_no_avanzan_y_conservan_lo_escrito(): void
+    public function test_horas_fuera_de_orden_marcan_la_parada_y_conservan_lo_escrito(): void
     {
         $page = $this->openLoad()
             ->fillForm(['times' => $this->times(['Salta' => '14:00', 'Gral. Güemes' => '13:00'])])
             ->goToNextWizardStep()
-            ->assertNotified('Revisá las horas')
+            ->assertHasFormErrors(['times.'.$this->location('Gral. Güemes')->id])
+            ->assertMountedActionModalSee('Gral. Güemes (13:00) tiene que ser posterior a Salta (14:00).')
             ->assertNotDispatched('next-wizard-step');
 
         $this->assertSame('13:00', $this->state($page, 'Gral. Güemes'));
 
-        $page->callMountedAction();
+        $page->callMountedAction()->assertHasFormErrors(['times.'.$this->location('Gral. Güemes')->id]);
         $this->assertSame(0, ScheduleSpecialTime::count());
+
+        $page->fillForm(['times' => $this->times(['Salta' => '14:00', 'Gral. Güemes' => '14:45'])])
+            ->goToNextWizardStep()
+            ->assertHasNoFormErrors();
     }
 
-    public function test_un_atraso_que_cruza_la_medianoche_se_rechaza(): void
+    public function test_una_parada_que_cruza_la_medianoche_se_rechaza(): void
     {
-        $this->load(['times' => $this->times(['Tartagal' => '00:10'])])->assertNotified('Revisá las horas');
+        $this->load(['times' => $this->times(['Tartagal' => '00:10'])])
+            ->assertHasFormErrors(['times.'.$this->location('Tartagal')->id]);
 
         $this->assertSame(0, ScheduleSpecialTime::count());
     }
 
     public function test_sin_cambios_no_guarda_nada(): void
     {
-        $this->load()->assertNotified('Revisá las horas');
+        $this->load()
+            ->assertHasFormErrors(['times.'.$this->location('Salta')->id])
+            ->assertMountedActionModalSee('Todas las horas son las habituales')
+            ->assertMountedActionModalDontSee('Para quitar las horas especiales');
 
         $this->assertSame(0, ScheduleSpecialTime::count());
+    }
+
+    public function test_editar_hasta_las_habituales_indica_como_quitarlas(): void
+    {
+        $this->shift($this->tartagal, self::DATE, -150);
+
+        $page = Livewire::test(ManageSpecialTimes::class)->mountTableAction('editTimes', $this->row($this->tartagal));
+        $this->setTime($page, 'Salta', '16:30')
+            ->goToNextWizardStep()
+            ->assertMountedActionModalSee('Para quitar las horas especiales, cerrá y usá');
+
+        $this->assertSame('14:00', $this->currentTimes(self::DATE)['Salta']);
     }
 
     public function test_la_fecha_pasada_y_la_parada_vacia_se_rechazan(): void
@@ -229,14 +275,15 @@ class SpecialTimeResourceTest extends TestCase
         $this->assertSame(0, ScheduleSpecialTime::count());
     }
 
-    public function test_adelantar_hasta_el_dia_anterior_avisa_y_no_mueve_las_horas(): void
+    public function test_mover_todo_fuera_del_dia_avisa_y_no_mueve_las_demas(): void
     {
-        $page = $this->openLoad()
-            ->fillForm(['hours' => 17])
-            ->callAction(TestAction::make('applyShift')->schemaComponent('horas.mover'))
-            ->assertNotified('Revisá las horas');
+        $page = $this->setTime($this->openLoad(), 'Salta', '17:10')
+            ->assertHasFormErrors(['times.'.$this->location('Salta')->id])
+            ->assertMountedActionModalSee('No se movieron las demás paradas: Tartagal pasaría al día siguiente.');
+        $this->assertSame(['17:10', '17:20', '21:10', '21:40', '23:30'], $this->states($page));
 
-        $this->assertSame('16:30', $this->state($page, 'Salta'));
+        $this->setTime($page, 'Salta', '16:40')->assertHasNoFormErrors();
+        $this->assertSame(['16:40', '17:30', '21:20', '21:50', '23:40'], $this->states($page));
     }
 
     // ====================== Revisión ======================
@@ -251,9 +298,9 @@ class SpecialTimeResourceTest extends TestCase
             ->goToNextWizardStep()
             ->assertDispatched('next-wizard-step')
             ->assertMountedActionModalSee('Paradas que cambian')
-            ->assertMountedActionModalSee('17:05')
+            ->assertMountedActionModalSee('17:20 → 17:05')
             ->assertMountedActionModalSee('Hay 1 pasajero a avisar')
-            ->assertMountedActionModalDontSee(['Before', 'After']);
+            ->assertMountedActionModalDontSee('16:30 →');
 
         $this->assertSame(0, ScheduleSpecialTime::count());
     }
@@ -306,10 +353,10 @@ class SpecialTimeResourceTest extends TestCase
 
         Livewire::test(ManageSpecialTimes::class)
             ->mountTableAction('passengers', $this->row($this->tartagal))
-            ->assertMountedActionModalSee(["N° {$withPhone->id}", '3875550001', 'Carolina Ventas', '14:00'])
-            ->assertMountedActionModalSee(["N° {$withoutPhone->id}", 'Pedro', 'Sin teléfono', '18:40'])
-            ->assertMountedActionModalDontSee("N° {$deleted->id}")
-            ->assertMountedActionModalDontSee(['Ticket', 'Passenger', 'Phone', 'Seller']);
+            ->assertMountedActionModalSee(["N° {$withPhone->id} · Vendió Carolina Ventas", '3875550001', 'Sube en Salta a las 14:00'])
+            ->assertMountedActionModalSee(["N° {$withoutPhone->id}", 'Pedro', 'Sin teléfono', 'Sube en Pichanal a las 18:40'])
+            ->assertMountedActionModalSeeHtml('href="tel:3875550001"')
+            ->assertMountedActionModalDontSee("N° {$deleted->id}");
 
         $this->assertSame(2, Ticket::count());
     }
@@ -321,6 +368,18 @@ class SpecialTimeResourceTest extends TestCase
         Livewire::test(ManageSpecialTimes::class)
             ->mountTableAction('passengers', $this->row($this->tartagal))
             ->assertMountedActionModalSee('No hay pasajeros a avisar');
+    }
+
+    public function test_un_listado_abierto_sigue_sirviendo_si_otra_persona_guarda(): void
+    {
+        $this->shift($this->tartagal, self::DATE, -150);
+        $row = $this->row($this->tartagal);
+        $page = Livewire::test(ManageSpecialTimes::class);
+
+        $this->shift($this->tartagal, self::DATE, -120);
+
+        $page->mountTableAction('editTimes', $row);
+        $this->assertSame('14:30', $this->state($page, 'Salta'));
     }
 
     public function test_volver_a_las_habituales_solo_afecta_a_ese_servicio(): void
@@ -391,6 +450,20 @@ class SpecialTimeResourceTest extends TestCase
         $time = $page->get('mountedActions.0.data.times.'.$this->location($stop)->id);
 
         return $time === null ? null : substr($time, 0, 5);
+    }
+
+    /** Escribe una hora como en el navegador, con sus efectos en vivo. */
+    private function setTime(Testable $page, string $stop, ?string $time): Testable
+    {
+        return $page->set('mountedActions.0.data.times.'.$this->location($stop)->id, $time);
+    }
+
+    /**
+     * @return list<string|null>
+     */
+    private function states(Testable $page): array
+    {
+        return array_map(fn (string $stop): ?string => $this->state($page, $stop), ['Salta', 'Gral. Güemes', 'Pichanal', 'Embarcación', 'Tartagal']);
     }
 
     private function shift(Schedule $schedule, string $date, int $minutes): void

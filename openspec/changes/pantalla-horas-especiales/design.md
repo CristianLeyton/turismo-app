@@ -34,7 +34,11 @@ La consulta del listado se queda con el menor `id` de cada `(date, schedule_id)`
 - *Alternativa, una tabla cabecera:* más prolija, pero suma una migración y mover lo ya cargado en producción sin beneficio visible hoy.
 
 ### Formulario en dos pasos
-Un asistente en modal: **Horas** (fecha, servicio, lapso y paradas) y **Revisar** (cambios y pasajeros). El lapso se ingresa como "Adelantar / Atrasar" más horas y minutos, no con un número negativo. Aplicarlo reescribe todas las paradas desde la hora habitual; las correcciones puntuales van después, y el texto de ayuda lo dice.
+Un asistente en modal: **Horas** (fecha, servicio y paradas) y **Revisar** (cambios y pasajeros). Al cambiar la salida, las demás paradas se mueven la diferencia con la salida anterior (`moveWithDeparture()`), así no se pierden las correcciones. Un interruptor permite cambiar solo la salida.
+
+- *Alternativa descartada tras la auditoría de uso, "Adelantar / Atrasar" con horas, minutos y un botón:* la empresa informa una hora de salida, no un lapso, y si se olvidaba el botón el lapso escrito no se aplicaba.
+
+Los errores de una parada (`SpecialTimeException`) se muestran debajo de ella. Una fecha sin servicio avisa pero no bloquea: hay quien puede vender esos días.
 
 El guardado vuelve a calcular y validar en el servidor: el paso de revisión no es una garantía.
 
@@ -56,7 +60,8 @@ Se arma con componentes de Filament. Si hiciera falta una vista propia, usa clas
 
 ## Risks / Trade-offs
 
-- [Dos personas editan la misma fecha a la vez] → Gana la última; el guardado es una transacción y nunca deja horas mezcladas.
+- [Dos personas editan la misma fecha a la vez] → Gana la última; el guardado es una transacción y nunca deja horas mezcladas. Conserva los registros de las paradas que siguen, para que el listado abierto de la otra persona siga funcionando.
+- [Se cambia el horario habitual o el recorrido después de cargar una fecha] → Las horas especiales guardadas no se recalculan: hay que abrirlas y revisarlas.
 - [Se vende un boleto entre la revisión y el guardado] → La lista de pasajeros se consulta de nuevo cada vez que se abre.
 - [Un usuario con permiso cambia un viaje vendido por error] → Revisión con cantidad de boletos, permiso apagado por defecto y vuelta atrás en un paso.
 - [Conflicto con `desarrollo` en `Permissions.php`] → Es una línea en otro módulo; la suite se corre en las dos ramas.

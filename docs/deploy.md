@@ -94,8 +94,8 @@ No toca las horas habituales ni los boletos; los ya vendidos muestran la hora
 nueva al volver a abrirlos.
 
 **Desde el panel:** Configuración > Destinos > Horas especiales > "Cargar horas". Se
-elige fecha y servicio, se mueve todo el recorrido con "Aplicar a todas" o se corrige
-cada parada, y se revisa antes de guardar. "Pasajeros a avisar" lista a quienes ya
+elige fecha y servicio y se cambia la salida: las demás paradas se mueven solas. Después
+se corrige la que haga falta y se revisa antes de guardar. "Pasajeros a avisar" lista a quienes ya
 tienen boleto y "Volver a las habituales" deshace la carga.
 
 La sección solo la ve quien tiene el permiso "Cambiar horas de una fecha" (módulo

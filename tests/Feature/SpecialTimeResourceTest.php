@@ -252,7 +252,8 @@ class SpecialTimeResourceTest extends TestCase
             ->assertDispatched('next-wizard-step')
             ->assertMountedActionModalSee('Paradas que cambian')
             ->assertMountedActionModalSee('17:05')
-            ->assertMountedActionModalSee('Hay 1 pasajero a avisar');
+            ->assertMountedActionModalSee('Hay 1 pasajero a avisar')
+            ->assertMountedActionModalDontSee(['Before', 'After']);
 
         $this->assertSame(0, ScheduleSpecialTime::count());
     }
@@ -307,7 +308,8 @@ class SpecialTimeResourceTest extends TestCase
             ->mountTableAction('passengers', $this->row($this->tartagal))
             ->assertMountedActionModalSee(["N° {$withPhone->id}", '3875550001', 'Carolina Ventas', '14:00'])
             ->assertMountedActionModalSee(["N° {$withoutPhone->id}", 'Pedro', 'Sin teléfono', '18:40'])
-            ->assertMountedActionModalDontSee("N° {$deleted->id}");
+            ->assertMountedActionModalDontSee("N° {$deleted->id}")
+            ->assertMountedActionModalDontSee(['Ticket', 'Passenger', 'Phone', 'Seller']);
 
         $this->assertSame(2, Ticket::count());
     }

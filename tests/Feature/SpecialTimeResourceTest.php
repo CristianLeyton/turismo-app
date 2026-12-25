@@ -165,7 +165,7 @@ class SpecialTimeResourceTest extends TestCase
     {
         $this->openLoad()->assertMountedActionModalDontSee('Ese día no hay servicio');
 
-        // El 25/12/2026 es viernes: se deja servicio solo los lunes.
+        // El 31/12/2026 es jueves: se deja servicio solo los lunes.
         Setting::set(Setting::SERVICE_WEEKDAYS, '[1]');
         Setting::flushCache();
 

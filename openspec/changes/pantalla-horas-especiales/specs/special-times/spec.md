@@ -32,16 +32,25 @@ La sección SHALL mostrar una fila por fecha y servicio con la salida y la llega
 - **THEN** aparecen en el listado y se pueden editar o deshacer igual que las cargadas en la pantalla
 
 ### Requirement: Carga desde el panel
-Al elegir fecha y servicio, el formulario SHALL mostrar todas las paradas con su hora habitual y la de ese día, y permitir correr el recorrido un lapso, hacia antes o hacia después, y corregir cada parada. Correr el recorrido MUST calcularse desde las horas habituales. Solo se ofrecen servicios activos.
+Al elegir fecha y servicio, el formulario SHALL mostrar todas las paradas con su hora habitual y la de ese día, y permitir corregir cada parada. Al cambiar la salida, las demás paradas MUST moverse el mismo lapso conservando las correcciones ya hechas, salvo que el usuario elija cambiar solo la salida. Si alguna cambiaría de día, no se mueve ninguna y se avisa. Solo se ofrecen servicios activos.
 
 #### Scenario: Adelantar todo y corregir una parada
 - **GIVEN** las horas habituales son Salta 16:30, Güemes 17:20 y Pichanal 21:10
-- **WHEN** el usuario adelanta 2 h 30 min, corrige Güemes a 14:45 y guarda para el 31/12/2026
+- **WHEN** el usuario pone la salida de Salta a las 14:00, corrige Güemes a 14:45 y guarda para el 31/12/2026
 - **THEN** ese día quedan Salta 14:00, Güemes 14:45 y Pichanal 18:40, y los demás días no cambian
 
-#### Scenario: Aplicar el lapso dos veces
-- **WHEN** el usuario aplica dos veces "adelantar 2 h 30 min"
-- **THEN** Salta queda 14:00 y no 11:30
+#### Scenario: Cambiar la salida después de corregir una parada
+- **GIVEN** Salta quedó 14:00 y Güemes se corrigió a 14:45
+- **WHEN** el usuario cambia la salida a 14:30
+- **THEN** Güemes queda 15:15 y las demás también se mueven 30 minutos
+
+#### Scenario: Cambiar solo la salida
+- **WHEN** el usuario desactiva "mover también las demás paradas"
+- **THEN** solo cambia la salida y las demás vuelven a la hora que tenían al abrir
+
+#### Scenario: Día sin servicio
+- **WHEN** el usuario elige una fecha sin servicio según el calendario
+- **THEN** ve un aviso para que revise la fecha, y puede guardar igual
 
 #### Scenario: Servicio que ya tenía horas ese día
 - **GIVEN** "Salta - Tartagal" ya tiene horas especiales el 31/12/2026
@@ -61,7 +70,7 @@ Al guardar desde el panel, una parada cuya hora no cambió SHALL conservar la ha
 - **THEN** no se guarda nada y se le indica que cambie alguna hora
 
 ### Requirement: Errores de carga en la pantalla
-La pantalla SHALL aplicar las mismas reglas que el comando: rechaza completa, sin guardar nada, una fecha pasada, horas que no avanzan de una parada a la siguiente o que cambian de día. El mensaje MUST nombrar la parada y conservar lo que el usuario escribió.
+La pantalla SHALL aplicar las mismas reglas que el comando: rechaza completa, sin guardar nada, una fecha pasada, horas que no avanzan de una parada a la siguiente o que cambian de día. El mensaje MUST nombrar la parada, mostrarse junto a ella y conservar lo que el usuario escribió.
 
 #### Scenario: Horas fuera de orden
 - **WHEN** el usuario pone Güemes a las 13:00 con la salida de Salta a las 14:00

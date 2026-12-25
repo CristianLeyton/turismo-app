@@ -13,6 +13,7 @@ use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Wizard;
 use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
@@ -86,6 +87,8 @@ class SpecialTimeResource extends Resource
                     ->label('Solo de hoy en adelante')
                     ->toggle()
                     ->default()
+                    // Es lo que se ve siempre: sin la barra "Filtros activos".
+                    ->indicateUsing(fn (): array => [])
                     ->query(fn (Builder $query): Builder => $query->whereDate('date', '>=', today())),
             ])
             ->defaultSort(fn (Builder $query): Builder => $query->orderBy('date')->orderBy('schedule_id'))
@@ -102,13 +105,12 @@ class SpecialTimeResource extends Resource
                     ->size('sm')
                     ->extraAttributes(['class' => 'md:hidden']),
 
-                self::passengersAction()->button()->hiddenLabel()->extraAttributes([
-                    'title' => 'Pasajeros a avisar', 'class' => 'hidden md:inline-flex',
-                ]),
+                // Con texto: es lo que hay que hacer después de cargar.
+                self::passengersAction()->button()->extraAttributes(['class' => 'hidden md:inline-flex']),
                 self::editTimesAction()->button()->hiddenLabel()->extraAttributes([
                     'title' => 'Editar', 'class' => 'hidden md:inline-flex',
                 ]),
-                self::restoreAction()->button()->hiddenLabel()->extraAttributes([
+                self::restoreAction()->button()->outlined()->hiddenLabel()->extraAttributes([
                     'title' => 'Volver a las horas habituales', 'class' => 'hidden md:inline-flex',
                 ]),
             ]);
@@ -120,7 +122,9 @@ class SpecialTimeResource extends Resource
             ->label('Cargar horas')
             ->visible(fn (): bool => (bool) Auth::user()?->can('create', ScheduleSpecialTime::class))
             ->modalHeading('Cargar horas especiales')
-            ->modalWidth(Width::FourExtraLarge)
+            ->modalWidth(Width::TwoExtraLarge)
+            ->closeModalByClickingAway(false)
+            ->modifyWizardUsing(fn (Wizard $wizard): Wizard => $wizard->nextAction(fn (Action $action): Action => $action->label('Revisar cambios')))
             ->modalSubmitActionLabel('Guardar horas')
             ->steps(SpecialTimeForm::steps())
             ->action(function (array $data, Action $action): void {
@@ -138,14 +142,12 @@ class SpecialTimeResource extends Resource
                 && $record->schedule !== null
                 && (bool) Auth::user()?->can('update', $record))
             ->modalHeading('Editar horas especiales')
-            ->modalWidth(Width::FourExtraLarge)
+            ->modalWidth(Width::TwoExtraLarge)
+            ->closeModalByClickingAway(false)
+            ->modifyWizardUsing(fn (Wizard $wizard): Wizard => $wizard->nextAction(fn (Action $action): Action => $action->label('Revisar cambios')))
             ->modalSubmitActionLabel('Guardar horas')
-            ->fillForm(fn (ScheduleSpecialTime $record): array => [
-                'date' => $record->date->format('Y-m-d'),
-                'schedule_id' => $record->schedule_id,
-                'direction' => 'before',
-                'times' => SpecialTimeForm::currentTimes($record->schedule, $record->date->format('Y-m-d')),
-            ])
+            ->modalDescription(fn (ScheduleSpecialTime $record): string => SpecialTimeForm::scheduleLabel($record->schedule).', '.$record->date->format('d/m/Y'))
+            ->fillForm(fn (ScheduleSpecialTime $record): array => SpecialTimeForm::data($record->schedule, $record->date->format('Y-m-d')))
             ->steps(SpecialTimeForm::steps(isEditing: true))
             ->action(function (ScheduleSpecialTime $record, array $data, Action $action): void {
                 self::save($action, $record->schedule, $record->date->format('Y-m-d'), $data['times'] ?? []);
@@ -208,10 +210,9 @@ class SpecialTimeResource extends Resource
             $schedule ??= throw new InvalidArgumentException('El servicio ya no está disponible.');
             $service->save($schedule, $date, $service->planFromTimes($schedule, $date, SpecialTimeForm::times($times)));
         } catch (InvalidArgumentException $e) {
-            SpecialTimeForm::notifyError($e->getMessage());
-            $action->halt();
+            $livewire = $action->getLivewire();
 
-            return;
+            SpecialTimeForm::fail($e, $livewire, $livewire->{$livewire->getMountedActionSchemaName()}->getStatePath());
         }
 
         $count = $service->tickets($schedule, $date)->count();

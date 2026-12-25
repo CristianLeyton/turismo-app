@@ -36,6 +36,13 @@
 - [x] 7.2 Integrar a `desarrollo` y correr ahí la suite completa
 - [x] 7.3 Probar en el navegador local, en escritorio y en tamaño celular: cargar, editar, ver pasajeros y deshacer, comparando un boleto del 30/12 y uno del 31/12
 
+## 8. Auditoría de uso
+
+- [x] 8.1 Reemplazar "Adelantar / Atrasar" por mover las paradas al cambiar la salida; tests de correcciones conservadas, solo la salida y cambio de día
+- [x] 8.2 Mostrar cada error en su parada y avisar los días sin servicio; tests de ambos
+- [x] 8.3 Compactar revisión y pasajeros en celular, con teléfono para llamar; medir a 390 px
+- [x] 8.4 Conservar los registros al guardar; test de un listado abierto mientras otra persona guarda
+
 ## Workflow follow-up
 
 - Desplegar en `transporte.leogix.net` y pedir el visto bueno.

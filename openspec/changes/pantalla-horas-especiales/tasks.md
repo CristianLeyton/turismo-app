@@ -33,8 +33,8 @@
 ## 7. Integración
 
 - [x] 7.1 Correr Pint y la suite completa en la rama
-- [ ] 7.2 Integrar a `desarrollo` y correr ahí la suite completa
-- [ ] 7.3 Probar en el navegador local, en escritorio y en tamaño celular: cargar, editar, ver pasajeros y deshacer, comparando un boleto del 30/12 y uno del 31/12
+- [x] 7.2 Integrar a `desarrollo` y correr ahí la suite completa
+- [x] 7.3 Probar en el navegador local, en escritorio y en tamaño celular: cargar, editar, ver pasajeros y deshacer, comparando un boleto del 30/12 y uno del 31/12
 
 ## Workflow follow-up
 

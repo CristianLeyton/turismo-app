@@ -91,9 +91,20 @@ Si no cambió nada de la tabla, ese paso se puede saltear.
 
 Para un feriado o una víspera: cambia las horas de un horario **solo ese día**.
 No toca las horas habituales ni los boletos; los ya vendidos muestran la hora
-nueva al volver a abrirlos. El segundo argumento es el id del horario, y las
-horas se calculan siempre desde las habituales (repetirlo no las corre dos
-veces).
+nueva al volver a abrirlos.
+
+**Desde el panel:** Configuración > Destinos > Horas especiales > "Cargar horas". Se
+elige fecha y servicio, se mueve todo el recorrido con "Aplicar a todas" o se corrige
+cada parada, y se revisa antes de guardar. "Pasajeros a avisar" lista a quienes ya
+tienen boleto y "Volver a las habituales" deshace la carga.
+
+La sección solo la ve quien tiene el permiso "Cambiar horas de una fecha" (módulo
+Horarios de la matriz de roles). Tras desplegarla hay que correr `permissions:sync`:
+queda apagado para todos los roles salvo Super Administrador.
+
+**Por comando**, con los mismos datos y reglas. El segundo argumento es el id del
+horario, y las horas se calculan siempre desde las habituales (repetirlo no las
+corre dos veces).
 
 ```bash
 # 1. Simular: muestra las horas de antes y de después y los pasajeros a avisar.

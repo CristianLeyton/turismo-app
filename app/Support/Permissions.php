@@ -162,7 +162,10 @@ final class Permissions
             ],
             'schedules' => [
                 'label' => 'Horarios',
-                'actions' => self::standardActions(),
+                'actions' => [
+                    ...self::standardActions(),
+                    'special_times' => 'Cambiar horas de una fecha',
+                ],
             ],
             'seats' => [
                 'label' => 'Asientos',
